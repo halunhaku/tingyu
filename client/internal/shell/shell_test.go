@@ -1002,3 +1002,58 @@ func TestSourcesPageShowsRemoteFormsAndRelogin(t *testing.T) {
 		}
 	}
 }
+
+type reloginSourceActions struct {
+	fakeActions
+	quarkLogins []model.SourceFormValues
+}
+
+func (a *reloginSourceActions) AddWebDAVSource(model.SourceFormValues) {}
+func (a *reloginSourceActions) AddQuarkSource(model.SourceFormValues)  {}
+func (a *reloginSourceActions) LoginQuark(v model.SourceFormValues) {
+	a.quarkLogins = append(a.quarkLogins, v)
+}
+func (a *reloginSourceActions) CancelSourceLogin() {}
+func (a *reloginSourceActions) CancelSourceSync()  {}
+
+func TestQuarkExpiredErrorOffersOneClickQRRelogin(t *testing.T) {
+	m := newModel(t)
+	actions := &reloginSourceActions{}
+	m.SetActions(actions)
+	s := m.State()
+	s.SetSources([]library.Source{{
+		ID: "src-quark", Name: "夸克网盘", Kind: model.SourceKindQuark, TrackCount: 191,
+		SyncStatus: "同步失败（夸克网盘登录凭据已失效，请重新登录）",
+	}})
+	s.OpenPage(model.PageLibrary)
+	s.SetSourceError("src-quark", "夸克网盘登录凭据已失效，请重新登录")
+	s.SetError("夸克网盘登录凭据已失效，请重新登录")
+
+	tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
+	frame(tt)
+	if !tt.HasText("重新登录") {
+		t.Fatalf("library error banner missing 重新登录 button; texts %q", tt.Texts())
+	}
+	if err := tt.Click("重新登录"); err != nil {
+		t.Fatal(err)
+	}
+	frame(tt)
+	if s.Page() != model.PageSources {
+		t.Fatalf("expected navigation to PageSources, got %q", s.Page())
+	}
+	if !s.SourceForm().Open || s.SourceForm().Editing != "src-quark" {
+		t.Fatalf("expected Quark relogin form open for src-quark, got %+v", s.SourceForm())
+	}
+	if len(actions.quarkLogins) != 1 || actions.quarkLogins[0].Editing != "src-quark" {
+		t.Fatalf("expected LoginQuark to start immediately for src-quark, got %+v", actions.quarkLogins)
+	}
+
+	// Even after clearing in-memory SourceError, persisted SyncStatus failure
+	// still surfaces the 重新登录 entry on the source card.
+	s.CloseSourceForm()
+	s.ClearSourceError("src-quark")
+	frame(tt)
+	if !tt.HasText("重新登录") {
+		t.Fatalf("persisted auth failure did not show 重新登录 on source card; texts %q", tt.Texts())
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/halunhaku/tingyu/client/internal/library"
 	"github.com/halunhaku/tingyu/client/internal/ui/components"
 	"github.com/halunhaku/tingyu/client/internal/ui/model"
 	"github.com/halunhaku/tingyu/client/internal/ui/tokens"
@@ -293,10 +294,28 @@ func sourceSettings(d components.Design, s *model.State) {
 				for _, source := range s.Sources() {
 					components.SourceRow(d, source.Name, sourceKindLabel(source.Kind), source.TrackCount)
 				}
-				ui.Row().Children(func() {
+				ui.Row().Style(style.Gap(tokens.Space8)).Children(func() {
 					d.Button("来源管理").OnClick(func() {
 						s.OpenPage(model.PageSources)
 					})
+					var relogin *library.Source
+					if src, ok := s.FirstErrorSource(); ok {
+						relogin = &src
+					} else {
+						for _, src := range s.Sources() {
+							if s.SourceNeedsRelogin(src) {
+								c := src
+								relogin = &c
+								break
+							}
+						}
+					}
+					if relogin != nil {
+						target := *relogin
+						d.PrimaryButton("重新登录").OnClick(func() {
+							startSourceRelogin(s, target)
+						})
+					}
 				})
 			})
 		})

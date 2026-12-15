@@ -400,9 +400,30 @@ func sidebar(d components.Design, s *model.State) {
 				navItem(d, s, components.IconSearch, "搜索", model.PageSearch, nil)
 
 				ui.Box().Style(style.Height(tokens.Space20))
-				groupLabel(d, "来源", func() int {
-					_ = s.DataVersion()
-					return len(s.Sources())
+				sourcesHeader := ui.Row().Style(
+					style.Width(style.Fill),
+					style.Height(24),
+					style.Padding(0, tokens.Space10, 0, tokens.Space10),
+					style.Radius(d.Radius(tokens.RadiusSM)),
+					style.Align(style.Center),
+					style.Gap(tokens.Space6),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(d.P.Hover)),
+				).Tooltip("管理音乐来源").OnClick(func() {
+					s.OpenPage(model.PageSources)
+				})
+				sourcesHeader.Children(func() {
+					d.Text(tokens.Overline, "来源").Style(style.TextColor(d.P.TextTertiary))
+					ui.Spacer()
+					ui.Show(func() bool {
+						_ = s.DataVersion()
+						return len(s.Sources()) > 0
+					}, func() {
+						tokens.Tabular(ui.Text(func() string {
+							_ = s.DataVersion()
+							return strconv.Itoa(len(s.Sources()))
+						})).Style(style.FontSize(11), style.FontWeight(500), style.LineHeight(1.30), style.LetterSpacing(0.2), style.TextColor(d.P.TextTertiary))
+					})
 				})
 				ui.Dynamic(func() {
 					_ = s.DataVersion()

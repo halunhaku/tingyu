@@ -23,6 +23,7 @@ func AlbumGrid(d components.Design, s *model.State, list *model.AlbumList) {
 			list.RequestMore()
 		}
 		card := ui.Column().Style(
+			style.Width(style.Fill),
 			style.Gap(tokens.Space8),
 			style.Cursor(style.CursorPointer),
 			style.Pressed(style.Scale(0.98)),
@@ -32,8 +33,8 @@ func AlbumGrid(d components.Design, s *model.State, list *model.AlbumList) {
 				d.CoverShadow(),
 				style.GroupHover(d.CoverHoverShadow()),
 			)
-			ui.Row().Style(style.Align(style.Center), style.Gap(tokens.Space4)).Children(func() {
-				ui.Column().Style(style.Gap(2), style.Grow(1)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(tokens.Space4)).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
 					d.Text(tokens.Body, album.Name).Style(style.FontWeight(500), style.TextColor(d.P.TextPrimary), style.SingleLine(true))
 					meta := album.Artist + " · " + model.FormatCount(album.TrackCount(), "首")
 					d.Text(tokens.Small, meta).Style(style.TextColor(d.P.TextSecondary), style.SingleLine(true))

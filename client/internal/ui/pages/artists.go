@@ -135,11 +135,11 @@ func ArtistDetail(d components.Design, s *model.State) {
 			albums := det.Albums.Items()
 			if len(albums) > 0 {
 				components.SectionTitle(d, "专辑", "")
-				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(176)).Children(func() {
+				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Gap(tokens.Space12), style.Height(176)).Children(func() {
 					for _, album := range albums {
 						album := album
 						ui.Column().Style(style.Width(128), style.Gap(tokens.Space6)).Children(func() {
-							card := ui.Column().Style(style.Gap(tokens.Space4)).Focusable().OnClick(func() { s.OpenAlbum(album) })
+							card := ui.Column().Style(style.Width(style.Fill), style.Gap(tokens.Space4), style.Cursor(style.CursorPointer)).Focusable().OnClick(func() { s.OpenAlbum(album) })
 							card.Children(func() {
 								components.CoverFill(d, s, album.Cover, d.Radius(tokens.RadiusMD))
 								d.Text(tokens.Small, album.Name).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))

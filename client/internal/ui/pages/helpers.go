@@ -46,9 +46,14 @@ func PageDynamic(d components.Design, s *model.State, title, subtitle func() str
 			_ = s.DataVersion()
 			components.Notice(d, s.Notice(), s.DismissNotice)
 			if s.Error() != "" {
-				ui.Row().Style(style.Align(style.Center), style.Gap(tokens.Space6)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(tokens.Space8)).Children(func() {
 					ui.Icon(components.IconInfo).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.Danger))
-					d.Text(tokens.Small, s.Error()).Style(style.TextColor(d.P.Danger), style.Wrap(true))
+					d.Text(tokens.Small, s.Error()).Style(style.TextColor(d.P.Danger), style.Wrap(true), style.Grow(1), style.MinWidth(0))
+					if src, ok := s.FirstErrorSource(); ok {
+						d.Button("重新登录").OnClick(func() {
+							startSourceRelogin(s, src)
+						})
+					}
 				})
 			}
 		})

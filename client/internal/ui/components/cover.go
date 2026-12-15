@@ -56,6 +56,7 @@ func CoverFill(d Design, s *model.State, name string, radius float32) ui.Element
 		if bitmap := s.CoverBitmap(name); bitmap != nil {
 			return ui.Image(bitmap).Fit(ui.Cover).Style(
 				style.Width(style.Fill),
+				style.Height(style.Auto),
 				style.AspectRatio(1),
 				style.Radius(radius),
 				style.BorderWidth(1),

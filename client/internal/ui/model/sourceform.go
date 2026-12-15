@@ -7,8 +7,11 @@ package model
 // every widget used here already exists in the design tokens.
 
 import (
-	"github.com/egoist/mygo/ui"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/halunhaku/tingyu/client/internal/library"
 )
 
 // Source kinds, mirroring the strings in music_sources.kind.
@@ -153,6 +156,49 @@ func (s *State) SetSourceError(sourceID, message string) {
 func (s *State) ClearSourceError(sourceID string) {
 	delete(s.sourceErrors, sourceID)
 	s.BumpData()
+}
+
+// SourceNeedsRelogin reports whether a remote source has a live credential
+// error or a persisted sync status that asks the user to log in again.
+func (s *State) SourceNeedsRelogin(source library.Source) bool {
+	if source.Kind != SourceKindQuark && source.Kind != SourceKindWebDAV {
+		return false
+	}
+	if s.SourceError(source.ID) != "" {
+		return true
+	}
+	return statusNeedsRelogin(source.SyncStatus)
+}
+
+// FirstErrorSource returns the first remote source that currently has a live
+// credential error (or matches a persisted auth failure when the page error
+// mentions re-login), so any page's error bar can jump straight to re-login.
+func (s *State) FirstErrorSource() (library.Source, bool) {
+	for _, src := range s.sources {
+		if (src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV) && s.SourceError(src.ID) != "" {
+			return src, true
+		}
+	}
+	if statusNeedsRelogin(s.Error()) {
+		for _, src := range s.sources {
+			if src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV {
+				return src, true
+			}
+		}
+	}
+	return library.Source{}, false
+}
+
+func statusNeedsRelogin(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, kw := range []string{"失效", "过期", "凭据", "重新登录", "登录失败"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // Values snapshots the form for an action. The background worker then never

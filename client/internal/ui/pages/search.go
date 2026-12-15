@@ -294,10 +294,10 @@ func allResults(d components.Design, s *model.State, results model.SearchResults
 			if len(results.Albums) == 0 {
 				emptyGroup(d, "没有匹配的专辑")
 			}
-			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(178)).Children(func() {
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Gap(tokens.Space12), style.Height(178)).Children(func() {
 				for _, album := range results.Albums {
 					album := album
-					card := ui.Column().Style(style.Width(132), style.Gap(tokens.Space6)).Focusable().OnClick(func() { s.OpenAlbum(album) })
+					card := ui.Column().Style(style.Width(132), style.Gap(tokens.Space6), style.Cursor(style.CursorPointer)).Focusable().OnClick(func() { s.OpenAlbum(album) })
 					card.Children(func() {
 						components.CoverFill(d, s, album.Cover, d.Radius(tokens.RadiusMD))
 						d.Text(tokens.Small, album.Name).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))

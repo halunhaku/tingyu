@@ -168,9 +168,9 @@ func sourceCard(d components.Design, s *model.State, view *sourcesPage, source l
 					}
 				})
 			}
-			if message != "" {
+			if message != "" || s.SourceNeedsRelogin(source) {
 				d.Button("重新登录").OnClick(func() {
-					s.OpenSourceForm(source.Kind, source.ID)
+					startSourceRelogin(s, source)
 				})
 			}
 			d.Button("查看曲目").OnClick(func() {
@@ -182,6 +182,11 @@ func sourceCard(d components.Design, s *model.State, view *sourcesPage, source l
 				ui.Icon(components.IconMore).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.TextSecondary))
 			})
 			more.Menu(func(m *ui.Menu) {
+				if source.Kind == model.SourceKindQuark || source.Kind == model.SourceKindWebDAV {
+					m.Item("重新登录…").OnClick(func() {
+						startSourceRelogin(s, source)
+					})
+				}
 				if source.Kind == model.SourceKindQuark {
 					m.Item("更换文件夹…").OnClick(func() {
 						values := s.OpenQuarkFolders(source.ID)
@@ -509,6 +514,19 @@ func sourceField(d components.Design, label, hint string, value *string, sync fu
 			*value = sig.Peek()
 		}).Label(label).Style(style.Width(style.Fill))
 	})
+}
+
+func startSourceRelogin(s *model.State, source library.Source) {
+	s.SetError("")
+	if s.Page() != model.PageSources {
+		s.OpenPage(model.PageSources)
+	}
+	s.OpenSourceForm(source.Kind, source.ID)
+	if source.Kind == model.SourceKindQuark {
+		if a := s.SourceActionsOf(); a != nil {
+			a.LoginQuark(s.SourceForm().Values())
+		}
+	}
 }
 
 func firstNonEmpty(values ...string) string {

@@ -137,6 +137,9 @@ func quarkFolderPicker(d components.Design, s *model.State) {
 					d.Button("重新登录").OnClick(func() {
 						id := f.Editing
 						s.OpenSourceForm(model.SourceKindQuark, id)
+						if a := s.SourceActionsOf(); a != nil {
+							a.LoginQuark(s.SourceForm().Values())
+						}
 					})
 				})
 				ui.Spacer()
