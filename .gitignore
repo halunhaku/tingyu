@@ -38,3 +38,18 @@ spike/evidence/**/*.wav
 
 # Local page previews rendered from a personal music library
 design/icon-proposals/cleanup-preview/
+
+# Local credentials and personal library databases
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# makepkg output
+pkg/
+src/
+*.pkg.tar.zst
+*.pkg.tar.xz
