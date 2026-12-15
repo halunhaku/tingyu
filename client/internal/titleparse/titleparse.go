@@ -11,6 +11,7 @@ package titleparse
 // general rule: the Dart implementation says so and the port keeps it.
 
 import (
+	"html"
 	"regexp"
 	"strings"
 )
@@ -31,6 +32,9 @@ type ParsedSongInfo struct {
 	Title  string
 	Artist string
 	Album  string
+	// AmbiguousOrder is true when a two-part name was split into
+	// Artist/Title without a known-artist hint, so the two may be swapped.
+	AmbiguousOrder bool
 }
 
 var noisePatterns = []*regexp.Regexp{
@@ -38,6 +42,10 @@ var noisePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\s*\((?:HQ|SQ|FLAC|Hi-Res|320k|128k|\d+kbps|无损|高品质|现场|Live|伴奏|Remix|韩语中字|live版).*?\)`),
 	regexp.MustCompile(`(?i)[-_](?:320k|128k|flac|hq|sq)`),
 }
+
+// noiseAlbumPattern matches a whole segment that is only a quality/version
+// tag, so such a segment is dropped instead of becoming the Album.
+var noiseAlbumPattern = regexp.MustCompile(`(?i)^(?:HQ|SQ|FLAC|Hi-?Res|HR|320k|128k|192k|256k|\d+kbps|无损|高品质|高品|母带|超品)$`)
 
 var (
 	leadingNumberPattern = regexp.MustCompile(`^\s*\d{1,3}\s*[-._\s]\s*`)
@@ -55,7 +63,7 @@ var audioExtensions = map[string]bool{
 // ParseFilename parses `歌手 - 歌名 - 专辑`, `歌名 - 周杰伦`, `01. 歌名` and the
 // rest of the same conventions.
 func ParseFilename(filename string) ParsedSongInfo {
-	clean := filename
+	clean := html.UnescapeString(filename)
 
 	// 1. Drop the extension when the caller left it on.
 	if dot := strings.LastIndex(clean, "."); dot > 0 && dot >= len(clean)-5 {
@@ -76,6 +84,16 @@ func ParseFilename(filename string) ParsedSongInfo {
 			parts = append(parts, cleaned)
 		}
 	}
+
+	// Drop segments that are only a quality/version tag (e.g. `HQ` in
+	// `清透 - 陈粒 - HQ`) so they never leak into Album.
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if !IsNoiseAlbum(part) {
+			kept = append(kept, part)
+		}
+	}
+	parts = kept
 
 	switch {
 	case len(parts) >= 3:
@@ -98,11 +116,12 @@ func ParseFilename(filename string) ParsedSongInfo {
 				Album:  UnknownAlbum,
 			}
 		}
-		// 艺术家 - 歌名
+		// 艺术家 - 歌名 (could equally be 歌名 - 艺术家; the enricher retries).
 		return ParsedSongInfo{
-			Title:  StripLeadingNumbers(parts[1]),
-			Artist: StripLeadingNumbers(parts[0]),
-			Album:  UnknownAlbum,
+			Title:          StripLeadingNumbers(parts[1]),
+			Artist:         StripLeadingNumbers(parts[0]),
+			Album:          UnknownAlbum,
+			AmbiguousOrder: true,
 		}
 	case len(parts) == 1:
 		return ParsedSongInfo{Title: parts[0], Artist: UnknownArtist, Album: UnknownAlbum}
@@ -117,9 +136,20 @@ func looksLikeKnownArtist(part string) bool {
 	return value == "周杰伦" || value == "周杰倫" || strings.Contains(value, "周杰")
 }
 
+// IsNoiseAlbum reports whether s is a pure audio quality/version tag
+// (HQ, SQ, FLAC, Hi-Res, 320k, 无损, ...). Such a segment should never
+// become the Album of a parsed file name.
+func IsNoiseAlbum(s string) bool {
+	value := trimPunctuation(strings.TrimSpace(s))
+	if value == "" {
+		return false
+	}
+	return noiseAlbumPattern.MatchString(value)
+}
+
 // CleanPart trims edge punctuation and strips bitrate/quality annotations.
 func CleanPart(input string) string {
-	value := trimPunctuation(input)
+	value := trimPunctuation(html.UnescapeString(input))
 	for _, pattern := range noisePatterns {
 		value = pattern.ReplaceAllString(value, "")
 	}

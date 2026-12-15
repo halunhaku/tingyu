@@ -11,10 +11,46 @@ package library
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+// Create makes a new, empty library at path with the shared schema at
+// SchemaVersion. It is the first-run path: OpenWritable stays strict and never
+// creates a file, so a mistyped TINGYU_DATA_DIR cannot silently become a
+// second library. It refuses to touch an existing file.
+func Create(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("library: %s already exists", path)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("library: stat %s: %w", path, err)
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("library: create %s: %w", dir, err)
+		}
+	}
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	if err != nil {
+		return fmt.Errorf("library: create %s: %w", path, err)
+	}
+	if err := ensureSchema(ctx, db); err != nil {
+		db.Close()
+		return err
+	}
+	// New files start at the frozen version; OpenWritable refuses anything else.
+	if _, err := db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+		db.Close()
+		return fmt.Errorf("library: set user_version: %w", err)
+	}
+	if err := db.Close(); err != nil {
+		return fmt.Errorf("library: close new library: %w", err)
+	}
+	return nil
+}
 
 // createStatements are the tables in their current production shape. Each is
 // IF NOT EXISTS, so running them against the real library is a no-op.

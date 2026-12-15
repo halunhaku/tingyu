@@ -201,7 +201,7 @@ func NewPlayer(lib *Lib, cfg Config) (*Player, error) {
 		"vo":            "null",
 		"audio-display": "no",
 		"gapless-audio": "yes",
-		"ao":            "coreaudio",
+		"ao":            defaultAudioOutput(),
 		"volume-max":    "100",
 		"keep-open":     "no",
 		"terminal":      "no",
@@ -1007,6 +1007,10 @@ func (p *Player) propString(name string) (string, bool) {
 	p.lib.free(ptr)
 	return value, true
 }
+
+// PropertyString reads a property as a string, e.g. "mpv-version" or
+// "ffmpeg-version". It reports false when mpv does not have the property.
+func (p *Player) PropertyString(name string) (string, bool) { return p.propString(name) }
 
 // Close stops the event loop and destroys the core. It is safe twice.
 func (p *Player) Close() error {

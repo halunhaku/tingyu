@@ -63,6 +63,16 @@ type SearchState struct {
 
 	playlistPages int
 	recent        []string
+	onChange      func()
+}
+
+// SetOnChange installs a callback invoked when search state mutates.
+func (s *SearchState) SetOnChange(fn func()) { s.onChange = fn }
+
+func (s *SearchState) notify() {
+	if s.onChange != nil {
+		s.onChange()
+	}
 }
 
 // OnInput marks the text changed and starts the debounce clock.
@@ -73,6 +83,7 @@ func (s *SearchState) OnInput(now time.Time) {
 		s.results = SearchResults{}
 		s.playlistPages = 0
 	}
+	s.notify()
 }
 
 // Pending reports a debounce clock still running.
@@ -114,6 +125,7 @@ func (s *SearchState) SetQuery(query string) {
 	s.Query = strings.TrimSpace(query)
 	s.pending = time.Time{}
 	s.applyQuery()
+	s.notify()
 }
 
 // NeedsResults reports whether the debounced query has no results yet.
@@ -236,6 +248,7 @@ func (s *SearchState) RequestMorePlaylists() {
 		return
 	}
 	s.playlistPages++
+	s.notify()
 }
 
 // HasMorePlaylists reports whether the playlists scope has more rows.
@@ -250,6 +263,7 @@ func (s *SearchState) ShowScope(scope int) {
 	}
 	s.Scope = scope
 	s.playlistPages = 0
+	s.notify()
 }
 
 // Recent returns the in-memory recent searches (≤10).
@@ -268,10 +282,14 @@ func (s *SearchState) Remember(query string) {
 		}
 	}
 	s.recent = out
+	s.notify()
 }
 
 // ForgetRecent clears the recent searches.
-func (s *SearchState) ForgetRecent() { s.recent = nil }
+func (s *SearchState) ForgetRecent() {
+	s.recent = nil
+	s.notify()
+}
 
 // Search returns the search state.
 func (s *State) Search() *SearchState { return &s.search }
@@ -304,6 +322,7 @@ func (s *State) Play(tracks []library.Track, start int) {
 	if a := s.actions; a != nil {
 		if err := a.PlayTracks(tracks, start); err != nil {
 			s.failure = err.Error()
+			s.BumpData()
 			return
 		}
 	}

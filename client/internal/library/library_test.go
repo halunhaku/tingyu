@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,8 +160,8 @@ func TestDataDirHonoursEnvironment(t *testing.T) {
 	if dir != "/tmp/tingyu-copy" {
 		t.Errorf("DataDir = %q, want /tmp/tingyu-copy", dir)
 	}
-	if got := Path(dir); got != "/tmp/tingyu-copy/library.sqlite" {
-		t.Errorf("Path = %q", got)
+	if got, want := Path(dir), filepath.Join("/tmp/tingyu-copy", "library.sqlite"); got != want {
+		t.Errorf("Path = %q, want %q", got, want)
 	}
 }
 
@@ -417,7 +418,8 @@ func TestFileFactsAndSourceReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	modified := time.Unix(1_700_000_000, 123_000_000).UTC()
-	incoming := ScannedTrack{FilePathOrURL: "/tmp/音乐 目录/a.flac", Title: "A", FileFormat: "flac", FileSize: 42, LastModified: modified}
+	trackPath := filepath.Join("/tmp", "音乐 目录", "a.flac")
+	incoming := ScannedTrack{FilePathOrURL: trackPath, Title: "A", FileFormat: "flac", FileSize: 42, LastModified: modified}
 	if _, err := lib.MergeScan(ctx, source.ID, []ScannedTrack{incoming}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -433,8 +435,13 @@ func TestFileFactsAndSourceReuse(t *testing.T) {
 		t.Errorf("fact = %+v", fact)
 	}
 
-	// A trailing slash and the /private prefix are noise from NSOpenPanel.
-	found, ok, err := lib.SourceByFolder(ctx, "/private/tmp/音乐 目录/")
+	// A trailing separator is noise from the native folder picker; macOS
+	// additionally returns the /private form of /tmp.
+	folder := "/tmp/音乐 目录" + string(os.PathSeparator)
+	if runtime.GOOS == "darwin" {
+		folder = "/private/tmp/音乐 目录/"
+	}
+	found, ok, err := lib.SourceByFolder(ctx, folder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,4 +499,30 @@ func schemaVersionValue(t *testing.T, rows sqlite.Rows) int {
 		t.Fatalf("user_version value = %T", rows.Values[0][0])
 	}
 	return int(value)
+}
+
+func TestCreateMakesCurrentSchema(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "nested", "library.sqlite")
+	if err := Create(ctx, path); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	lib, err := OpenWritable(ctx, path)
+	if err != nil {
+		t.Fatalf("OpenWritable after Create: %v", err)
+	}
+	counts, err := lib.Counts(ctx)
+	if err != nil {
+		t.Fatalf("Counts: %v", err)
+	}
+	if counts.Tracks != 0 || counts.Albums != 0 || counts.Playlists != 0 {
+		t.Errorf("new library counts = %+v, want empty", counts)
+	}
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A second Create must not overwrite an existing library.
+	if err := Create(ctx, path); err == nil {
+		t.Fatal("Create on an existing file succeeded, want refusal")
+	}
 }

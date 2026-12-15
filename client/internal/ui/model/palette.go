@@ -49,16 +49,16 @@ type Command struct {
 // Commands lists the palette's shortcut entries, in the Flutter order.
 var Commands = []Command{
 	{"media.toggle", "暂停 / 播放", "Space"},
-	{"media.next", "下一首", "⌘→"},
-	{"media.prev", "上一首", "⌘←"},
-	{"go.stage", "打开播放舞台", "⌘⇧P"},
-	{"go.library", "曲库", "⌘1"},
-	{"go.favorites", "收藏", "⌘3"},
-	{"go.sources", "音乐来源", "⌘4"},
-	{"go.settings", "设置", "⌘,"},
-	{"go.queue", "播放队列", "⌘U"},
-	{"go.lyrics", "歌词", "⌘L"},
-	{"action.newPlaylist", "新建歌单", "⌘N"},
+	{"media.next", "下一首", ShortcutLabel("⌘→")},
+	{"media.prev", "上一首", ShortcutLabel("⌘←")},
+	{"go.stage", "打开播放舞台", ShortcutLabel("⌘⇧P")},
+	{"go.library", "曲库", ShortcutLabel("⌘1")},
+	{"go.favorites", "收藏", ShortcutLabel("⌘3")},
+	{"go.sources", "音乐来源", ShortcutLabel("⌘4")},
+	{"go.settings", "设置", ShortcutLabel("⌘,")},
+	{"go.queue", "播放队列", ShortcutLabel("⌘U")},
+	{"go.lyrics", "歌词", ShortcutLabel("⌘L")},
+	{"action.newPlaylist", "新建歌单", ShortcutLabel("⌘N")},
 }
 
 // OpenPalette opens the palette with a fresh query.
@@ -69,10 +69,14 @@ func (s *State) OpenPalette() {
 	s.palette.Selected = 0
 	s.palette.pending = time.Time{}
 	s.buildPalette()
+	s.BumpOverlay()
 }
 
 // ClosePalette closes it.
-func (s *State) ClosePalette() { s.palette.Open = false }
+func (s *State) ClosePalette() {
+	s.palette.Open = false
+	s.BumpOverlay()
+}
 
 // Palette returns the palette state.
 func (s *State) Palette() *PaletteState { return &s.palette }
@@ -93,6 +97,7 @@ func (p *PaletteState) Tick(now time.Time, s *State) {
 		p.Query = strings.TrimSpace(p.Input)
 		p.Selected = 0
 		s.buildPalette()
+		s.BumpOverlay()
 	}
 }
 

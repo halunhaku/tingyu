@@ -1,5 +1,3 @@
-//go:build darwin
-
 // Package app assembles the M1 client: one library connection, one in-process
 // libmpv, one playback controller, one window and one menu bar item.
 //
@@ -15,9 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,6 +35,7 @@ import (
 	"github.com/halunhaku/tingyu/client/internal/shell"
 	"github.com/halunhaku/tingyu/client/internal/sources"
 	"github.com/halunhaku/tingyu/client/internal/ui/model"
+	"github.com/halunhaku/tingyu/client/internal/ui/tokens"
 )
 
 type application struct {
@@ -51,6 +50,10 @@ type application struct {
 
 	winMu sync.Mutex
 	win   *mygo.Window
+
+	// desktop is what the desktop environment reports about its own look
+	// (see desktop.go); the window is drawn with it.
+	desktop tokens.Desktop
 
 	session sessionPublisher
 	// awake is the App Nap / idle-sleep guard of the media session;
@@ -121,6 +124,28 @@ func Main() error {
 		done:     make(chan struct{}),
 	}
 	defer a.startup.Close()
+	// One instance per library. A second launch (the launcher, a file
+	// manager, a second click) focuses the window that is already open
+	// instead of opening a second player with its own media-session name and
+	// a second connection to the same SQLite file. Acceptance runs open a
+	// copy through TINGYU_DATA_DIR and must stay free to run side by side,
+	// so the lock is only taken on the real library.
+	if os.Getenv("TINGYU_DATA_DIR") == "" {
+		if !mygo.App.RequestSingleInstanceLock() {
+			a.logf("app: another instance is running; asked it to show its window")
+			return nil
+		}
+		mygo.App.OnSecondInstance(func([]string, string) {
+			// The window may not exist yet while this one is still starting;
+			// it will be shown when it is ready anyway.
+			a.winMu.Lock()
+			defer a.winMu.Unlock()
+			if a.win != nil {
+				a.win.Show()
+				a.win.Focus()
+			}
+		})
+	}
 	if err := a.prepare(); err != nil {
 		// A library that cannot be opened is not fatal: the window opens and
 		// explains why, so the failure is visible.
@@ -129,9 +154,21 @@ func Main() error {
 	// The worker starts once the model exists; listener calls made while
 	// prepare runs wait in the channel.
 	go a.updateLoop()
+	if a.desktop.Theme != "" || a.desktop.HasRounding {
+		// Only a desktop that answered is worth polling: on the other
+		// platforms Read is a constant zero. The first poll lands after the
+		// window exists (prepare reads before it), so nothing can be missed.
+		go a.watchDesktop(a.desktop)
+	}
 
 	mygo.App.OnWindowAllClosed(func() {
-		// Closing the window keeps playback alive; Dock activation reopens it.
+		// macOS keeps the app and playback alive until Cmd+Q, and Dock
+		// activation reopens the window. Windows closes with the window.
+		if windowCloseQuits() {
+			a.logf("window: last window closed, quitting")
+			mygo.App.Quit()
+			return
+		}
 		a.logf("window: all closed, playback continues")
 	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -209,23 +246,36 @@ func (a *application) prepare() error {
 		// TINGYU_DATA_DIR overrides it) is opened read-write. TINGYU_READ_ONLY=1
 		// is the explicit opt-in for inspecting a library without writing it.
 		mode := "read-write"
-		lib, openErr := library.OpenWritable(ctx, a.path)
-		if library.ReadOnly() {
-			mode = "read-only (TINGYU_READ_ONLY)"
-			lib, openErr = library.Open(ctx, a.path)
-			a.logf("library: TINGYU_READ_ONLY is set; opening %s without writing it", a.path)
+		// A fresh install has no library yet. Create the shared schema once;
+		// OpenWritable stays strict and never creates a file itself.
+		if !library.ReadOnly() {
+			if _, statErr := os.Stat(a.path); errors.Is(statErr, fs.ErrNotExist) {
+				if err := library.Create(ctx, a.path); err != nil {
+					loadErr = err
+				} else {
+					a.logf("library: created %s (schema version %d)", a.path, library.SchemaVersion)
+				}
+			}
 		}
-		if openErr != nil {
-			loadErr = openErr
-		} else {
-			a.lib = lib
-			counts, countErr := lib.Counts(ctx)
-			if countErr != nil {
-				loadErr = fmt.Errorf("%s: %w", a.path, countErr)
+		if loadErr == nil {
+			lib, openErr := library.OpenWritable(ctx, a.path)
+			if library.ReadOnly() {
+				mode = "read-only (TINGYU_READ_ONLY)"
+				lib, openErr = library.Open(ctx, a.path)
+				a.logf("library: TINGYU_READ_ONLY is set; opening %s without writing it", a.path)
+			}
+			if openErr != nil {
+				loadErr = openErr
 			} else {
-				a.logf("library: %d tracks / %d albums / %d artists / %d playlists from %s (%s, user_version %d)",
-					counts.Tracks, counts.Albums, counts.Artists, counts.Playlists, a.path, mode, library.SchemaVersion)
-				a.startup.mark("library read")
+				a.lib = lib
+				counts, countErr := lib.Counts(ctx)
+				if countErr != nil {
+					loadErr = fmt.Errorf("%s: %w", a.path, countErr)
+				} else {
+					a.logf("library: %d tracks / %d albums / %d artists / %d playlists from %s (%s, user_version %d)",
+						counts.Tracks, counts.Albums, counts.Artists, counts.Playlists, a.path, mode, library.SchemaVersion)
+					a.startup.mark("library read")
+				}
 			}
 		}
 	}
@@ -268,11 +318,18 @@ func (a *application) prepare() error {
 	if a.lib != nil {
 		a.reloadSources()
 	}
+	// M4: the desktop's own appearance. Read here, before WhenReady creates
+	// the window, so no frame is ever drawn in the design's colours on an
+	// Omarchy session.
+	a.observeDesktop()
 	return loadErr
 }
 
 func (a *application) newEngine() (*mpv.Player, error) {
-	libPath := mpv.LibraryPath()
+	libPath, err := mpv.ResolveLibrary()
+	if err != nil {
+		return nil, err
+	}
 	if libPath == "" {
 		return nil, errors.New("找不到 libmpv（设置 MPV_LIB 或用 scripts/bundle.sh 出包）")
 	}
@@ -299,7 +356,10 @@ func (a *application) showWindow() {
 		Height:    shell.DefaultHeight,
 		MinWidth:  shell.MinimumWidth,
 		MinHeight: shell.MinimumHeight,
-		Content:   ui.View(a.model.View),
+		// On Linux the menu bar is drawn in the window; Omarchy's apps do not
+		// show one, so it waits behind Alt (see menubar_linux.go).
+		AutoHideMenuBar: menuBarAutoHides(),
+		Content:         ui.View(a.model.View),
 	})
 	a.win = win
 	a.logf("window: %dx%d, minimum %dx%d", shell.DefaultWidth, shell.DefaultHeight, shell.MinimumWidth, shell.MinimumHeight)
@@ -646,8 +706,8 @@ func (a *application) RevealInFinder(track library.Track) {
 	if !filepath.IsAbs(track.FilePath) {
 		return
 	}
-	if err := exec.Command("open", "-R", track.FilePath).Start(); err != nil {
-		a.setStatus("无法在访达中显示：" + err.Error())
+	if err := revealPath(track.FilePath); err != nil {
+		a.setStatus("无法显示所在文件夹：" + err.Error())
 		return
 	}
 	a.logf("finder: reveal %s", track.FilePath)
@@ -770,6 +830,10 @@ func (a *application) chooseDirectory() {
 		return
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		// The parent makes the chooser a transient, modal dialog. Without it
+		// GTK puts the window wherever the compositor wants and the main
+		// window stays clickable while the chooser is open.
+		Parent:      a.win,
 		Title:       "选择音乐目录",
 		ButtonLabel: "选择",
 		Message:     "扫描这个目录里的音乐并加入曲库",

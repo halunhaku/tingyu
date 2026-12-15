@@ -40,7 +40,7 @@ func (f *fakeMetadata) EnrichTrack(track library.Track) { f.single = append(f.si
 func (f *fakeMetadata) LoadMatchCandidates(track library.Track) {
 	f.matchLoads = append(f.matchLoads, track)
 }
-func (f *fakeMetadata) ApplyManualMatch(track library.Track, title, artist, album, coverURL string) {
+func (f *fakeMetadata) ApplyManualMatch(track library.Track, title, artist, album, coverURL, lyrics string) {
 	f.manuals = append(f.manuals, manualCall{track: track, title: title, artist: artist, album: album, cover: coverURL})
 }
 func (f *fakeMetadata) SaveAISettings(settings metadata.AISettings) error {

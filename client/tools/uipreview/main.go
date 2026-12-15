@@ -127,7 +127,7 @@ func main() {
 			shot := run(app, page, shell.DefaultWidth, shell.DefaultHeight, theme)
 			write(*outDir, page, theme, shot)
 			if page == "library" {
-				first, last := st.Library().Table().Visible()
+				first, last := st.Library().Visible()
 				log.Printf("%s-%s: table rows %d..%d of %d loaded, %d visible",
 					page, theme, first, last, st.Library().Loaded(), last-first+1)
 			}
@@ -238,7 +238,7 @@ func setTheme(st *model.State, theme string) {
 // paged lists hold their rows (the lists read SQL on a worker goroutine, so a
 // single frame would photograph the loading state).
 func run(app *shell.Model, page string, width, height int, theme string) *ui.Tester {
-	tt := ui.NewTester(app.View, width, height)
+	tt := ui.NewTester(app.View, float32(width), float32(height))
 	settle(tt, app)
 	return tt
 }
@@ -262,10 +262,10 @@ func focusShot(app *shell.Model, st *model.State) *ui.Tester {
 	settle(tt, app)
 	for i := 0; i < 40 && st.Library().Selected() < 0; i++ {
 		tt.Key(0, ui.KeyTab)
-		tt.KeyDown(ui.KeyDown)
+		tt.Key(0, ui.KeyDown)
 		tt.Frame()
 	}
-	tt.KeyDown(ui.KeyDown)
+	tt.Key(0, ui.KeyDown)
 	tt.Frame()
 	tt.Frame()
 	return tt

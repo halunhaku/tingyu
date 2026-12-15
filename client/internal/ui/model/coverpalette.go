@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"github.com/halunhaku/tingyu/client/internal/images"
 	"github.com/halunhaku/tingyu/client/internal/ui/tokens"
@@ -131,7 +131,7 @@ func (s *State) setPaletteDir(dir string) { s.palettes.setDir(dir) }
 // canvas → surface in a dark theme): the fallback must look unchanged, because
 // M5 only adds the cover's colours on top of the existing stage (plan §6 M5
 // constraint "不改视觉设计语言").
-func NeutralStageColors(dark bool) (from, to ui.Color) {
+func NeutralStageColors(dark bool) (from, to style.Color) {
 	palette := tokens.For(dark)
 	if dark {
 		return palette.Canvas, palette.Surface
@@ -143,7 +143,7 @@ func NeutralStageColors(dark bool) (from, to ui.Color) {
 // two palette colors when tinting is on and extraction succeeded, the neutral
 // token gradient otherwise. The colors already carry the 35% canvas flatten, so
 // the stage paints the same surface the Flutter client shows.
-func (s *State) StageColors(coverName string, dark bool) (from, to ui.Color) {
+func (s *State) StageColors(coverName string, dark bool) (from, to style.Color) {
 	if !s.settings.CoverTint || coverName == "" {
 		return NeutralStageColors(dark)
 	}

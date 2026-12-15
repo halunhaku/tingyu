@@ -193,6 +193,21 @@ func frame(tt *ui.Tester) {
 	tt.Frame()
 }
 
+// settle advances frames until the model's async SQLite page goroutines have
+// landed and been painted by the shell's reactive tick pump.
+func settle(tt *ui.Tester, m *Model) {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if m.State().Settled() {
+			tt.Frame()
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tt.Frame()
+}
+
 func TestViewShowsSidebarAndLibrary(t *testing.T) {
 	m := newModel(t)
 	tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
@@ -396,16 +411,16 @@ func TestProgressSliderSeeksOnceOnRelease(t *testing.T) {
 	y := rect.Y + rect.H/2
 	startX := rect.X + rect.W*0.1
 	endX := rect.X + rect.W*0.7
-	tt.Press(startX, y)
+	tt.Press(ui.Point{X: startX, Y: y}, 0)
 	for step := 1; step <= 10; step++ {
 		x := startX + (endX-startX)*float32(step)/10
-		tt.Move(x, y)
+		tt.MoveTo(ui.Point{X: x, Y: y})
 		tt.Frame()
 		if len(actions.seeks) != 0 {
 			t.Fatalf("the drag seeked %d times before release (step %d)", len(actions.seeks), step)
 		}
 	}
-	tt.Release(endX, y)
+	tt.Release(ui.Point{X: endX, Y: y})
 	tt.Frame()
 	if len(actions.seeks) != 1 {
 		t.Fatalf("release produced %d seeks, want 1 (targets %v)", len(actions.seeks), actions.seeks)
@@ -555,14 +570,14 @@ func TestPaginationFooterLoadsOnePagePerClick(t *testing.T) {
 	if err := tt.Click("加载更多"); err != nil {
 		t.Fatal(err)
 	}
-	frame(tt)
+	settle(tt, m)
 	if m.State().Library().Loaded() != 80 || !tt.HasText("已显示 80 / 共 100 首") {
 		t.Fatalf("one click loaded %d, texts %q", m.State().Library().Loaded(), tt.Texts())
 	}
 	if err := tt.Click("加载更多"); err != nil {
 		t.Fatal(err)
 	}
-	frame(tt)
+	settle(tt, m)
 	if m.State().Library().Loaded() != 100 || !tt.HasText("已全部加载 · 共 100 首") {
 		t.Fatalf("end footer missing; loaded=%d texts=%q", m.State().Library().Loaded(), tt.Texts())
 	}
@@ -637,7 +652,7 @@ func TestPagesFitTheMinimumWindow(t *testing.T) {
 		} else {
 			m.State().OpenPage(shot.page)
 		}
-		tt.SetSize(MinimumWidth, MinimumHeight)
+		tt.Resize(MinimumWidth, MinimumHeight)
 		frame(tt)
 		if !tt.HasText(shot.want) {
 			t.Errorf("%s at %dx%d does not show %q; texts %q", shot.page, MinimumWidth, MinimumHeight, shot.want, tt.Texts())
@@ -679,12 +694,12 @@ func TestPaletteOpensFiltersAndPlays(t *testing.T) {
 	if err := tt.Click("命令面板"); err != nil {
 		t.Fatalf("click palette field: %v", err)
 	}
-	tt.KeyDown(ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
 	tt.Frame()
 	if m.State().Palette().Selected != 1 {
 		t.Fatalf("arrow keys did not move the palette selection: %d", m.State().Palette().Selected)
 	}
-	tt.KeyDown(ui.KeyUp)
+	tt.KeyPress(0, ui.KeyUp)
 	tt.Frame()
 	if m.State().Palette().Selected != 0 {
 		t.Fatalf("arrow up did not return: %d", m.State().Palette().Selected)

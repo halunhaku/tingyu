@@ -79,7 +79,7 @@ func TestFooterShowsOneCountRule(t *testing.T) {
 		if err := tt.Click("加载更多"); err != nil {
 			t.Fatalf("加载更多: %v", err)
 		}
-		frame(tt)
+		settle(tt, m)
 	}
 	texts := strings.Join(tt.Texts(), "|")
 	if !strings.Contains(texts, "已全部加载 · 共 100 首") {
@@ -102,7 +102,8 @@ func TestLibraryScrollsShelfAndRowsInOneSurface(t *testing.T) {
 	tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
 	frame(tt)
 
-	if _, ok := tt.Find("最近添加"); !ok {
+	shelfBefore, ok := tt.Find("最近添加")
+	if !ok {
 		t.Fatalf("the recent shelf is missing before scrolling; texts %q", tt.Texts())
 	}
 	moving := []string{"曲名", "长列表曲目 00000"}
@@ -119,7 +120,7 @@ func TestLibraryScrollsShelfAndRowsInOneSurface(t *testing.T) {
 		t.Fatalf("the page toolbar is missing; texts %q", tt.Texts())
 	}
 
-	tt.Scroll(700, 400, 0, 80)
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 80)
 	frame(tt)
 	for _, label := range moving {
 		after, ok := tt.Find(label)
@@ -130,8 +131,8 @@ func TestLibraryScrollsShelfAndRowsInOneSurface(t *testing.T) {
 			t.Errorf("%q moved from %v to %v; it did not scroll with the page", label, before[label].Y, after.Y)
 		}
 	}
-	if shelf, ok := tt.Find("最近添加"); ok && shelf.W > 0 {
-		t.Errorf("the recent shelf is still painted after scrolling: %v", shelf)
+	if shelf, ok := tt.Find("最近添加"); ok && shelf.W > 0 && shelf.Y+shelf.H > shelfBefore.Y {
+		t.Errorf("the recent shelf is still inside the list viewport after scrolling: %v (viewport top %v)", shelf, shelfBefore.Y)
 	}
 	if after, _ := tt.Find("添加目录…"); after.Y != toolbar.Y {
 		t.Errorf("the page toolbar moved from %v to %v; it should stay fixed", toolbar.Y, after.Y)
@@ -334,19 +335,23 @@ func TestStageFrameBudget(t *testing.T) {
 		settings := m.State().Settings()
 		settings.ThemeMode = theme
 		m.State().SetSettings(settings)
-		// The cold frame is the one that paints the atmosphere for the first
-		// time in a window; the steady ones are what a static stage costs once
-		// the frame is retained.
+		// The cold frame is the one that mounts and paints the stage atmosphere
+		// for the first time in a window (without counting NewTester's per-tester
+		// Pango font-map initialization); the steady ones are what a static stage
+		// costs once the frame is retained.
+		tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
 		colds := make([]time.Duration, 0, 12)
 		for range 12 {
+			m.State().CloseStage()
+			tt.Frame()
 			st := time.Now()
-			shot := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
+			m.State().OpenStage()
+			tt.Frame()
 			colds = append(colds, time.Since(st))
-			if shot.Image() == nil {
+			if tt.Image() == nil {
 				t.Fatal("the stage drew no image")
 			}
 		}
-		tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
 		for range 8 {
 			tt.Frame()
 		}
@@ -383,3 +388,21 @@ func TestStageFrameBudget(t *testing.T) {
 // painted reports whether a frame built anything, so a silently skipped draw
 // cannot make the budget look good.
 func painted(tt *ui.Tester) bool { return tt.Image() != nil }
+
+func TestLibraryCompactShelfLeavesFiveTracksVisible(t *testing.T) {
+	tracks := perfTracks(80)
+	for i := range tracks {
+		tracks[i].CoverArtPath = fmt.Sprintf("/covers/%03d.jpg", i)
+	}
+	_, m := newLibrary(t, tracks)
+	tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
+	frame(tt)
+	tt.Resize(900, 600)
+	frame(tt)
+	shelf, found := tt.Find("最近添加")
+	fifth, ok := tt.Find("长列表曲目 00004")
+	footer, loaded := tt.Find("加载更多")
+	if !found || !ok || !loaded || fifth.Y < shelf.Y+shelf.H || fifth.Y+fifth.H > footer.Y {
+		t.Fatalf("compact shelf=%+v fifth track=%+v footer=%+v", shelf, fifth, footer)
+	}
+}

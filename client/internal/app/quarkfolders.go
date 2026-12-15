@@ -1,5 +1,3 @@
-//go:build darwin
-
 package app
 
 import (
@@ -21,6 +19,7 @@ func (a *application) quarkFormUpdate(v model.SourceFormValues, update func(*mod
 		f := a.model.SourceForm()
 		if f.Open && f.Token == v.Token {
 			update(f)
+			a.model.State().BumpOverlay()
 		}
 	})
 }

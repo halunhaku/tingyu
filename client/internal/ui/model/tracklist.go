@@ -111,13 +111,75 @@ type TrackList struct {
 	appendPage bool
 	err        string
 	rowRev     func(id string) uint64
-	table      ui.ListState
 	selected   int
 	// rowOffset and rowSelected map the table's track rows into a larger list
 	// that also holds the page's shelf, column header and footer.
 	rowOffset   int
 	rowSelected int
 	builtBase   string
+
+	ver         *ui.Signal[uint64]
+	selectedKey *ui.Signal[RowKey]
+	visibleFn   func() (int, int)
+	atEndFn     func() bool
+	onWake      func()
+}
+
+// SetWake installs a callback invoked whenever the list mutates or requests more rows.
+func (t *TrackList) SetWake(fn func()) {
+	t.onWake = fn
+}
+
+func (t *TrackList) ensureSignals() {
+	if t.ver == nil {
+		t.ver = ui.NewSignal(uint64(1))
+	}
+	if t.selectedKey == nil {
+		t.selectedKey = ui.NewSignal(RowKey{})
+	}
+}
+
+// Version subscribes the caller to row, total, loading, sort, or filter changes.
+func (t *TrackList) Version() uint64 {
+	t.ensureSignals()
+	return t.ver.Get()
+}
+
+// Notify bumps the tracklist signal version.
+func (t *TrackList) Notify() {
+	t.ensureSignals()
+	t.ver.Set(t.ver.Peek() + 1)
+	if t.onWake != nil {
+		t.onWake()
+	}
+}
+
+// SelectedKeySignal returns the selected row key signal bound to ui.List.Select.
+func (t *TrackList) SelectedKeySignal() *ui.Signal[RowKey] {
+	t.ensureSignals()
+	return t.selectedKey
+}
+
+// SetViewportHooks connects the mounted ui.List's viewport queries back to the model.
+func (t *TrackList) SetViewportHooks(visible func() (int, int), atEnd func() bool) {
+	t.visibleFn = visible
+	t.atEndFn = atEnd
+}
+
+// Visible returns the currently visible row range of the mounted list, or (-1, -1).
+func (t *TrackList) Visible() (first, last int) {
+	if t.visibleFn == nil {
+		return -1, -1
+	}
+	return t.visibleFn()
+}
+
+// AtEnd reports whether the mounted list is scrolled to its end.
+func (t *TrackList) AtEnd() bool {
+	if t.atEndFn == nil {
+		return false
+	}
+	return t.atEndFn()
 }
 
 // SetRowRevision installs the per-row revision source used by row keys.
@@ -128,15 +190,18 @@ func (t *TrackList) SetRowRevision(fn func(id string) uint64) {
 // Configure changes the view (filter, source, sort). It resets pagination to
 // page one, as Flutter does when the URL query changes.
 func (t *TrackList) Configure(filter Filter, sortBy SortField, asc bool, sourceID string) {
-	defer t.bind()
 	key := t.configKey(filter, t.query, sourceID, t.playlistID, sortBy, asc)
-	if t.configKey(t.filter, t.query, t.sourceID, t.playlistID, t.sortBy, t.asc) != key {
+	changed := t.configKey(t.filter, t.query, t.sourceID, t.playlistID, t.sortBy, t.asc) != key
+	if changed {
 		t.reset()
 	}
 	t.filter = filter
 	t.sortBy = sortBy
 	t.asc = asc
 	t.sourceID = sourceID
+	if changed {
+		t.Notify()
+	}
 }
 
 func (t *TrackList) configKey(filter Filter, query, source, playlist string, sortBy SortField, asc bool) string {
@@ -174,6 +239,9 @@ func (t *TrackList) SetQuery(query string) {
 	key := t.configKey(t.filter, query, t.sourceID, t.playlistID, t.sortBy, t.asc)
 	if t.configKey(t.filter, t.query, t.sourceID, t.playlistID, t.sortBy, t.asc) != key {
 		t.reset()
+		t.query = query
+		t.Notify()
+		return
 	}
 	t.query = query
 }
@@ -182,6 +250,9 @@ func (t *TrackList) SetQuery(query string) {
 func (t *TrackList) SetPlaylist(id string) {
 	if t.playlistID != id {
 		t.reset()
+		t.playlistID = id
+		t.Notify()
+		return
 	}
 	t.playlistID = id
 }
@@ -236,28 +307,10 @@ func (t *TrackList) pageRequest(base string) library.TrackQuery {
 }
 
 // Tick applies an arrived page, commits one requested page and, when the rows
-// held do not match the current key, asks the kernel for them. The shell runs
-// it once per frame.
+// held do not match the current key, asks the kernel for them.
 func (t *TrackList) Tick(load Backend, revision, epoch uint64) {
 	if t.pages == 0 {
 		t.pages = 1
-	}
-	// The table header's sort arrives through ListState.Sort; mirror it into
-	// the model order (the table shows rows in the order the app gives them).
-	if sort := t.table.Sort; sort != nil && sort.Column != "" {
-		field := SortTitle
-		switch sort.Column {
-		case "artist":
-			field = SortArtist
-		case "album":
-			field = SortAlbum
-		case "duration":
-			field = SortDuration
-		}
-		asc := !sort.Descending
-		if field != t.sortBy || asc != t.asc {
-			t.Configure(t.filter, field, asc, t.sourceID)
-		}
 	}
 	t.poll()
 	t.step()
@@ -305,6 +358,7 @@ func (t *TrackList) poll() {
 		if page.Err != nil {
 			t.err = page.Err.Error()
 			t.built = t.request
+			t.Notify()
 			return
 		}
 		t.err = ""
@@ -328,6 +382,7 @@ func (t *TrackList) poll() {
 		t.pages = max(1, t.pages)
 		t.built = t.request
 		t.builtBase = t.requestBase
+		t.Notify()
 	default:
 	}
 }
@@ -349,37 +404,29 @@ func (t *TrackList) step() {
 	t.want = 0
 }
 
-// bind installs the row identity closures. They read t.rows when the list
-// asks, so a page that arrives does not reinstall them: the table keeps the
-// function values it was given for the whole life of the list.
-func (t *TrackList) bind() {
-	if t.table.Key != nil {
-		return
+// RowKeyFor returns the row identity for track index row.
+func (t *TrackList) RowKeyFor(row int) RowKey {
+	if row < 0 || row >= len(t.rows) {
+		return RowKey{Pos: row}
 	}
-	t.table.Key = func(row int) any {
-		index := row
-		row -= t.rowOffset
-		if row < 0 || row >= len(t.rows) {
-			return index
-		}
-		rev := uint64(0)
-		if t.rowRev != nil {
-			rev = t.rowRev(t.rows[row].ID)
-		}
-		// A playlist is the one list that can show a track twice (it may hold
-		// the same song in two places), so its row is part of the identity.
-		if t.playlistID != "" {
-			return RowKey{ID: t.rows[row].ID, Rev: rev, Pos: row}
-		}
-		return RowKey{ID: t.rows[row].ID, Rev: rev}
+	rev := uint64(0)
+	if t.rowRev != nil {
+		rev = t.rowRev(t.rows[row].ID)
 	}
-	t.table.Label = func(row int) string {
-		row -= t.rowOffset
-		if row < 0 || row >= len(t.rows) {
-			return ""
-		}
-		return t.rows[row].Title
+	// A playlist is the one list that can show a track twice (it may hold
+	// the same song in two places), so its row is part of the identity.
+	if t.playlistID != "" {
+		return RowKey{ID: t.rows[row].ID, Rev: rev, Pos: row}
 	}
+	return RowKey{ID: t.rows[row].ID, Rev: rev}
+}
+
+// RowLabelFor returns the accessible label for track index row.
+func (t *TrackList) RowLabelFor(row int) string {
+	if row < 0 || row >= len(t.rows) {
+		return ""
+	}
+	return t.rows[row].Title
 }
 
 func trackMatches(track library.Track, needle string) bool {
@@ -414,7 +461,7 @@ func (t *TrackList) Err() string { return t.err }
 // settled reports that the rows held answer the current key and nothing is in
 // flight (used by the window's acceptance harness to wait for a page).
 func (t *TrackList) settled(revision, epoch uint64) bool {
-	return t.pending == nil && t.built != "" && t.built == t.key(revision, epoch)
+	return !t.more && t.pending == nil && t.built != "" && t.built == t.key(revision, epoch)
 }
 
 // RequestMore asks for one more page (the pager footer's button). Repeated
@@ -429,14 +476,19 @@ func (t *TrackList) RequestRowsUpTo(rows int) {
 	}
 	if t.pages*PageSize >= t.total {
 		t.done = true
+		t.Notify()
 		return
 	}
 	need := max(1, (rows+PageSize-1)/PageSize)
 	if need <= t.pages {
 		return
 	}
+	if t.more && need <= t.want {
+		return
+	}
 	t.more = true
 	t.want = max(t.want, need)
+	t.Notify()
 }
 
 // Selected returns the table's chosen row.
@@ -444,53 +496,33 @@ func (t *TrackList) Selected() int { return t.selected }
 
 // SetSelected sets the table's chosen row.
 func (t *TrackList) SetSelected(row int) {
+	t.ensureSignals()
 	t.selected = row
 	if row < 0 {
 		t.rowSelected = -1
+		t.selectedKey.Set(RowKey{})
 		return
 	}
 	t.rowSelected = t.rowOffset + row
+	if row < len(t.rows) {
+		t.selectedKey.Set(t.RowKeyFor(row))
+	}
 }
 
-// Table is the list state pages bind to ui.Table.
-func (t *TrackList) Table() *ui.ListState { return &t.table }
-
-// BindTable binds the list's chosen row to the model and returns the state.
-func (t *TrackList) BindTable() *ui.ListState {
-	t.rowOffset = 0
-	t.table.Selected = &t.selected
-	return &t.table
-}
-
-// BindTableRows binds a table whose track rows start after offset chrome rows
-// in one larger list. The UI selection includes the chrome; the model keeps
-// the selected track index.
-func (t *TrackList) BindTableRows(offset, tracks int) *ui.ListState {
-	if t.rowOffset != offset {
-		t.rowOffset = offset
-		if t.selected >= 0 {
-			t.rowSelected = offset + t.selected
-		} else {
-			t.rowSelected = -1
-		}
-	}
-	if t.rowSelected >= 0 {
-		switch {
-		case t.rowSelected < offset:
-			t.rowSelected = offset
-		case tracks == 0:
-			t.rowSelected = -1
-		case t.rowSelected >= offset+tracks:
-			t.rowSelected = offset + tracks - 1
-		}
-	}
-	if t.rowSelected < 0 {
+// SetSelectedByKey updates the selected index from a row key chosen in ui.List.
+func (t *TrackList) SetSelectedByKey(key RowKey) {
+	if key.ID == "" {
 		t.selected = -1
-	} else {
-		t.selected = t.rowSelected - offset
+		t.rowSelected = -1
+		return
 	}
-	t.table.Selected = &t.rowSelected
-	return &t.table
+	for i, track := range t.rows {
+		if track.ID == key.ID && (t.playlistID == "" || i == key.Pos) {
+			t.selected = i
+			t.rowSelected = t.rowOffset + i
+			return
+		}
+	}
 }
 
 // Sort returns the current sort field.
@@ -527,7 +559,7 @@ func (t *TrackList) MaybeRequestMoreAt(offset int) {
 	if len(t.rows) == 0 {
 		return
 	}
-	first, last := t.table.Visible()
+	first, last := t.Visible()
 	if first < 0 || last < 0 {
 		return
 	}
@@ -540,7 +572,7 @@ func (t *TrackList) MaybeRequestMoreAt(offset int) {
 	last = min(last, offset+len(t.rows)-1)
 	first -= offset
 	last -= offset
-	if last >= len(t.rows)-8 || t.table.AtEnd() {
+	if last >= len(t.rows)-8 || t.AtEnd() {
 		// Ask for the window the reader reached plus two pages ahead: at the
 		// edge of the loaded rows a fast scroll needs a running start, or it
 		// keeps hitting the end while one page is in flight.
@@ -584,7 +616,10 @@ func (s *State) PlaylistTracks() *TrackList {
 func (s *State) FavoriteView() int { return s.favoriteView }
 
 // SetFavoriteView selects the favorites segment.
-func (s *State) SetFavoriteView(v int) { s.favoriteView = v }
+func (s *State) SetFavoriteView(v int) {
+	s.favoriteView = v
+	s.BumpData()
+}
 
 // SourceFilter returns the library page's source filter.
 func (s *State) SourceFilter() string { return s.library.sourceID }

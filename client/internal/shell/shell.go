@@ -4,8 +4,10 @@
 package shell
 
 import (
+	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
@@ -147,6 +149,13 @@ func (m *Model) ConfigureDataDir(dataDir string, writable bool) {
 	m.state.ConfigureDataDir(dataDir, writable)
 }
 
+// SetDesktop records the desktop environment's appearance. The app reads it
+// once before the window exists and again whenever the poller sees a change.
+func (m *Model) SetDesktop(d tokens.Desktop) { m.state.SetDesktop(d) }
+
+// Desktop returns the desktop's appearance the frame is drawn with.
+func (m *Model) Desktop() tokens.Desktop { return m.state.Desktop() }
+
 // Scan returns the scan state (the app uses it for logging).
 func (m *Model) Scan() ScanState { return m.state.Scan() }
 
@@ -156,94 +165,193 @@ func (m *Model) Volume() float64 { return m.state.Volume() }
 // Revision returns the library revision the view last showed.
 func (m *Model) Revision() uint64 { return m.state.Revision() }
 
-// View builds the window.
-func (m *Model) View(c *ui.Context) {
+// View builds the window once in MyGo 1.0's retained engine; state changes
+// drive targeted signal updates without tearing down the whole tree.
+func (m *Model) View() {
+	c := ui.Current()
 	s := m.state
-	s.Tick(c.Now())
-	dark := s.Settings().Dark(c.Theme().Dark)
-	d := components.Resolve(c, dark, s.Settings().Compact())
-	handleShortcuts(c, s)
+	handleShortcuts(s)
 
-	if s.ShouldOnboard() {
-		pages.Onboarding(c, d, s)
-		return
-	}
-	if s.Page() == model.PageStage {
-		pages.Stage(c, d, s)
-		components.Palette(c, d, s)
-		components.MatchDialog(c, d, s)
-		return
-	}
-
-	// The root paints the current cover's colour field, which only the sidebar's
-	// Clear glass lets through (§10-1: 236 wide, 30% 封面氛围): the page on top
-	// of it paints an opaque canvas, so no second translucent layer stacks.
-	root := c.Root().Background(d.P.Canvas)
-	root.Draw(func(p *ui.Painter, r ui.Rect) {
-		Ambient(c, d, s, p, r)
+	// Keep the window's native widget theme aligned with settings and desktop look.
+	ui.Effect(func() {
+		st := s.SettingsSignal().Get()
+		_ = s.DesktopSignal().Get()
+		components.ApplyTheme(st.ThemeMode, st.Compact(), s.Appearance())
 	})
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		sidebar(c, d, s)
-		ui.Column(c).Grow(1).FillHeight().Background(d.P.Canvas).Children(func() {
-			page(c, d, s)
-			components.Transport(c, d, s)
+
+	// Schedule ticks only while async SQL page loads or debounces are in flight.
+	var cancelTick func()
+	var ticking bool
+	var pump func()
+	runTick := func() {
+		if ticking {
+			return
+		}
+		ticking = true
+		defer func() { ticking = false }()
+		s.Tick(c.Now())
+	}
+	pump = func() {
+		if cancelTick != nil {
+			cancelTick()
+			cancelTick = nil
+		}
+		if s.HasPendingWork() {
+			cancelTick = c.After(16*time.Millisecond, func() {
+				cancelTick = nil
+				runTick()
+				pump()
+			})
+		}
+	}
+	ui.OnCleanup(func() {
+		if cancelTick != nil {
+			cancelTick()
+		}
+	})
+	type tickKey struct {
+		wake, data, overlay uint64
+		page                string
+	}
+	ui.Watch(func() tickKey {
+		return tickKey{
+			wake:    s.TickWakeVersion(),
+			data:    s.DataVersion(),
+			overlay: s.OverlayVersion(),
+			page:    s.PageSignal().Get(),
+		}
+	}, func(_, _ tickKey) {
+		if !s.HasPendingWork() {
+			return
+		}
+		runTick()
+		pump()
+	})
+	// Kick off initial tick if the model wasn't warmed ahead of View().
+	if s.HasPendingWork() {
+		cancelTick = c.After(0, func() {
+			cancelTick = nil
+			runTick()
+			pump()
 		})
+	}
+
+	designMemo := ui.NewMemo(func() components.Design {
+		st := s.SettingsSignal().Get()
+		_ = s.DesktopSignal().Get()
+		dark := st.Dark(s.SystemDark(c.Theme().Dark))
+		return components.DesignFor(dark, st.Compact(), s.Appearance())
 	})
-	components.Palette(c, d, s)
-	components.MatchDialog(c, d, s)
+	isStageMemo := ui.NewMemo(func() bool {
+		return s.PageSignal().Get() == model.PageStage
+	})
+
+	ui.Dynamic(func() {
+		d := designMemo.Get()
+		if s.OnboardSignal().Get() {
+			pages.Onboarding(d, s)
+			return
+		}
+		if isStageMemo.Get() {
+			pages.Stage(d, s)
+			components.Palette(d, s)
+			components.MatchDialog(d, s)
+			components.LyricSearchDialog(d, s)
+			return
+		}
+
+		root := c.Root().Style(style.Background(d.P.Canvas))
+		root.Draw(func(p *ui.Painter, r ui.Rect) {
+			Ambient(d, s, p, r)
+		})
+		ui.Effect(func() {
+			_ = s.PlayerVersion()
+			root.Repaint()
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			sidebar(d, s)
+			ui.Column().Style(style.Grow(1), style.Height(style.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					page(d, s, s.PageSignal().Get())
+				})
+				components.Transport(d, s)
+			})
+		})
+		components.Palette(d, s)
+		components.MatchDialog(d, s)
+		components.LyricSearchDialog(d, s)
+	})
 }
 
-func page(c *ui.Context, d components.Design, s *model.State) {
-	switch s.Page() {
+func page(d components.Design, s *model.State, current string) {
+	switch current {
 	case model.PageLibrary:
-		pages.Library(c, d, s)
+		pages.Library(d, s)
 	case model.PageFavorites:
-		pages.Favorites(c, d, s)
+		pages.Favorites(d, s)
 	case model.PageAlbums:
-		pages.Albums(c, d, s)
+		pages.Albums(d, s)
 	case model.PageArtists:
-		pages.Artists(c, d, s)
+		pages.Artists(d, s)
 	case model.PagePlaylists:
-		pages.Playlists(c, d, s)
+		pages.Playlists(d, s)
 	case model.PagePlaylistDetail:
-		pages.PlaylistDetail(c, d, s)
+		pages.PlaylistDetail(d, s)
 	case model.PageSearch:
-		pages.Search(c, d, s)
+		pages.Search(d, s)
 	case model.PageSettings:
-		pages.Settings(c, d, s)
+		pages.Settings(d, s)
 	case model.PageSources:
-		pages.Sources(c, d, s)
+		pages.Sources(d, s)
 	case model.PageQueue:
-		pages.Queue(c, d, s)
+		pages.Queue(d, s)
 	case model.PageLyrics:
-		pages.Lyrics(c, d, s)
+		pages.Lyrics(d, s)
 	case model.PageAlbumDetail:
-		pages.AlbumDetail(c, d, s)
+		pages.AlbumDetail(d, s)
 	case model.PageArtistDetail:
-		pages.ArtistDetail(c, d, s)
+		pages.ArtistDetail(d, s)
 	default:
-		pages.Library(c, d, s)
+		pages.Library(d, s)
 	}
 }
 
-// Ambient paints the current cover's colour field under the shell, which only
-// the sidebar's glass lets through (§10-1: 30% 封面氛围). It runs in
-// Element.Draw, before the children, so the page covers it everywhere but the
-// translucent sidebar.
-func Ambient(c *ui.Context, d components.Design, s *model.State, p *ui.Painter, r ui.Rect) {
+// Ambient paints the current cover's colour field under the shell, letting a
+// quiet Oklab-tinted radial atmosphere breathe across the upper canvas and
+// behind the frosted sidebar.
+func Ambient(d components.Design, s *model.State, p *ui.Painter, r ui.Rect) {
 	track := s.Player().Track
 	if track == nil {
 		return
 	}
-	bitmap := s.CoverBitmap(track.CoverArtPath)
-	if bitmap == nil {
+	if bitmap := s.CoverBitmap(track.CoverArtPath); bitmap != nil {
+		p.Image(bitmap, ambientCoverRect(r), ui.Cover)
+		p.Fill(r, d.P.Canvas.Alpha(tokens.SidebarAmbientWash), 0)
+	}
+	if !s.Settings().CoverTint {
 		return
 	}
-	// Keep the atmosphere under the sidebar's full height. The cover used to
-	// stop at a fixed 980 DIP box, leaving the bottom of the clear glass over
-	// the bare black canvas on taller windows.
-	p.Image(bitmap, ambientCoverRect(r), ui.Cover)
-	p.Fill(r, d.P.Canvas.Alpha(tokens.SidebarAmbientWash), 0)
+	from, to := s.StageColors(track.CoverArtPath, d.P.Dark)
+	sideW := d.SidebarWidth()
+	mainRect := ui.Rect{X: r.X + sideW, Y: r.Y, W: max(0, r.W-sideW), H: r.H}
+	// Cover the main canvas cleanly with Canvas, then layer a whisper-quiet
+	// top radial bloom derived from the current cover art.
+	p.Fill(mainRect, d.P.Canvas, 0)
+	bloomAlpha := float32(0.14)
+	secondaryAlpha := float32(0.07)
+	if d.P.Dark {
+		bloomAlpha = 0.22
+		secondaryAlpha = 0.12
+	}
+	p.FillRadialGradient(mainRect, ui.RadialGradient{
+		Center: ui.Point{X: 0.18, Y: -0.10},
+		Radius: 0.85,
+		Stops: []ui.GradientStop{
+			{At: 0, Color: from.Alpha(bloomAlpha)},
+			{At: 0.55, Color: to.Alpha(secondaryAlpha)},
+			{At: 1, Color: style.Transparent},
+		},
+	}, 0)
 }
 
 func ambientCoverRect(r ui.Rect) ui.Rect {
@@ -255,221 +363,270 @@ func ambientCoverRect(r ui.Rect) ui.Rect {
 	}
 }
 
-// sidebar is the navigation column of §10-1/§10-2: 236 wide on Clear glass with
-// a 1 px right edge, 34 high rows in three groups (资料库/来源/歌单), an 11/600
-// group label with its tabular count, and a 2 px accent bar on the current one.
-func sidebar(c *ui.Context, d components.Design, s *model.State) {
-	column := ui.Column(c).Width(d.SidebarWidth()).FillHeight().
-		Padding(tokens.Space16, tokens.Space20).Gap(0).
-		Material(d.ClearGlass(0.35)).
-		BorderWidth(0, 1, 0, 0).BorderColor(d.P.Border)
+// sidebar is the navigation column of §10-1/§10-2.
+func sidebar(d components.Design, s *model.State) {
+	column := ui.Column().Style(
+		style.Width(d.SidebarWidth()),
+		style.Height(style.Fill),
+		style.Padding(tokens.Space16, tokens.Space20),
+		style.Gap(0),
+		style.BorderColor(d.HairlineColor()),
+		style.BorderWidth(0, 1, 0, 0),
+	).Material(d.ClearGlass(0.35))
+
 	column.Children(func() {
-		brand(c, d)
-		ui.Box(c).Height(tokens.Space16)
+		brand(d)
+		ui.Box().Style(style.Height(tokens.Space16))
 		query := s.SidebarQuery()
 		focus := s.TakeSearchFocus()
-		d.SearchBox(c, &query, "侧栏搜索", "搜索歌曲、专辑", focus,
+		d.SearchBoxSynced(&query, s.DataVersion, "侧栏搜索", "搜索歌曲、专辑", 0, focus,
 			func() { s.SetSidebarQuery(query) }, nil, nil).
-			Tooltip("搜索（⌘K 命令面板，⌘F 聚焦）")
-		ui.Box(c).Height(tokens.Space16)
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Gap(0).Children(func() {
-				// 资料库: §10-1's three groups, each with its 11/600 label. The
-				// group's own counts sit on the rows that open them (曲库 201,
-				// 收藏 N), so the label carries none of its own.
-				groupLabel(c, d, "资料库", 0)
-				navItem(c, d, s, components.IconLibrary, "曲库", model.PageLibrary, s.Counts().Tracks)
-				navItem(c, d, s, components.IconHeart, "收藏", model.PageFavorites, s.Favorites().Total())
-				navItem(c, d, s, components.IconAlbum, "专辑", model.PageAlbums, 0)
-				navItem(c, d, s, components.IconArtist, "艺术家", model.PageArtists, 0)
-				navItem(c, d, s, components.IconPlaylist, "歌单", model.PagePlaylists, 0)
-				navItem(c, d, s, components.IconSearch, "搜索", model.PageSearch, 0)
+			Tooltip("搜索（" + model.ShortcutLabel("⌘K") + " 命令面板，" + model.ShortcutLabel("⌘F") + " 聚焦）")
+		ui.Box().Style(style.Height(tokens.Space16))
+		ui.ScrollView().Style(style.Grow(1)).Children(func() {
+			ui.Column().Style(style.Gap(0)).Children(func() {
+				groupLabel(d, "资料库", func() int { return 0 })
+				navItem(d, s, components.IconLibrary, "曲库", model.PageLibrary, func() int {
+					_ = s.DataVersion()
+					return int(s.Counts().Tracks)
+				})
+				navItem(d, s, components.IconHeart, "收藏", model.PageFavorites, func() int {
+					_ = s.Favorites().Version()
+					return s.Favorites().Total()
+				})
+				navItem(d, s, components.IconAlbum, "专辑", model.PageAlbums, nil)
+				navItem(d, s, components.IconArtist, "艺术家", model.PageArtists, nil)
+				navItem(d, s, components.IconPlaylist, "歌单", model.PagePlaylists, nil)
+				navItem(d, s, components.IconSearch, "搜索", model.PageSearch, nil)
 
-				ui.Box(c).Height(tokens.Space20)
-				groupLabel(c, d, "来源", len(s.Sources()))
-				sourceRow := func(label, detail string, count int64, onClick func()) {
-					row := ui.Row(c).FillWidth().Height(30).PaddingX(tokens.Space10).
-						Gap(tokens.Space8).Radius(tokens.RadiusSM).AlignItems(ui.Center).Focusable()
-					if row.Hovered() {
-						row.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
-					}
-					if onClick != nil {
-						row.OnClick(onClick)
-					}
-					row.Children(func() {
-						ui.Icon(c, components.SourceIcon(detail)).FontSize(tokens.IconInline).
-							TextColor(d.P.TextTertiary)
-						d.Text(c, tokens.Small, label).TextColor(d.P.TextSecondary).Grow(1).SingleLine()
-						if count > 0 {
-							tokens.Tabular(d.Textf(c, tokens.NumSm, "%d", count)).TextColor(d.P.TextTertiary)
+				ui.Box().Style(style.Height(tokens.Space20))
+				groupLabel(d, "来源", func() int {
+					_ = s.DataVersion()
+					return len(s.Sources())
+				})
+				ui.Dynamic(func() {
+					_ = s.DataVersion()
+					sourceRow := func(label, detail string, count int64, onClick func()) {
+						row := ui.Row().Style(
+							style.Width(style.Fill),
+							style.Height(30),
+							style.Padding(0, tokens.Space10, 0, tokens.Space10),
+							style.Gap(tokens.Space8),
+							style.Radius(d.Radius(tokens.RadiusSM)),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(d.P.Hover)),
+							style.Pressed(style.Scale(0.98)),
+						).Focusable()
+						if onClick != nil {
+							row.OnClick(onClick)
 						}
-					})
-				}
-				if len(s.Sources()) == 0 {
-					ui.Row(c).Height(30).PaddingX(tokens.Space10).AlignItems(ui.Center).Children(func() {
-						d.Text(c, tokens.Small, "尚未添加来源").TextColor(d.P.TextTertiary)
-					})
-				}
-				for _, source := range s.Sources() {
-					source := source
-					sourceRow(source.Name, source.Kind, source.TrackCount, func() {
-						s.Library().SetSource(source.ID)
-						s.OpenPage(model.PageLibrary)
-					})
-				}
+						row.Children(func() {
+							ui.Icon(components.SourceIcon(detail)).Style(style.FontSize(tokens.IconInline), style.TextColor(d.P.TextTertiary))
+							d.Text(tokens.Small, label).Style(style.TextColor(d.P.TextSecondary), style.Grow(1), style.SingleLine(true))
+							if count > 0 {
+								tokens.Tabular(d.Textf(tokens.NumSm, "%d", count)).Style(style.TextColor(d.P.TextTertiary))
+							}
+						})
+					}
+					if len(s.Sources()) == 0 {
+						ui.Row().Style(style.Height(30), style.Padding(0, tokens.Space10, 0, tokens.Space10), style.Align(style.Center)).Children(func() {
+							d.Text(tokens.Small, "尚未添加来源").Style(style.TextColor(d.P.TextTertiary))
+						})
+					}
+					for _, source := range s.Sources() {
+						source := source
+						sourceRow(source.Name, source.Kind, source.TrackCount, func() {
+							s.Library().SetSource(source.ID)
+							s.OpenPage(model.PageLibrary)
+						})
+					}
+				})
 
-				ui.Box(c).Height(tokens.Space20)
-				groupLabel(c, d, "歌单", len(s.Playlists()))
-				for _, playlist := range s.Playlists() {
-					playlist := playlist
-					row := ui.Row(c).FillWidth().Height(30).PaddingX(tokens.Space10).
-						Gap(tokens.Space8).Radius(tokens.RadiusSM).AlignItems(ui.Center).Focusable()
-					if row.Hovered() {
-						row.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
+				ui.Box().Style(style.Height(tokens.Space20))
+				groupLabel(d, "歌单", func() int {
+					_ = s.DataVersion()
+					return len(s.Playlists())
+				})
+				ui.Dynamic(func() {
+					_ = s.DataVersion()
+					for _, playlist := range s.Playlists() {
+						playlist := playlist
+						row := ui.Row().Style(
+							style.Width(style.Fill),
+							style.Height(30),
+							style.Padding(0, tokens.Space10, 0, tokens.Space10),
+							style.Gap(tokens.Space8),
+							style.Radius(d.Radius(tokens.RadiusSM)),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(d.P.Hover)),
+							style.Pressed(style.Scale(0.98)),
+						).Focusable()
+						row.OnClick(func() { s.OpenPlaylist(playlist) })
+						row.Children(func() {
+							ui.Icon(components.IconQueue).Style(style.FontSize(tokens.IconInline), style.TextColor(d.P.TextTertiary))
+							d.Text(tokens.Small, playlist.Name).Style(style.TextColor(d.P.TextSecondary), style.Grow(1), style.SingleLine(true))
+							tokens.Tabular(d.Textf(tokens.NumSm, "%d", playlist.TrackCount)).
+								Style(style.TextColor(d.P.TextTertiary))
+						})
 					}
-					row.OnClick(func() { s.OpenPlaylist(playlist) })
-					row.Children(func() {
-						ui.Icon(c, components.IconQueue).FontSize(tokens.IconInline).
-							TextColor(d.P.TextTertiary)
-						d.Text(c, tokens.Small, playlist.Name).TextColor(d.P.TextSecondary).Grow(1).SingleLine()
-						tokens.Tabular(d.Textf(c, tokens.NumSm, "%d", playlist.TrackCount)).
-							TextColor(d.P.TextTertiary)
-					})
-				}
-				if len(s.Playlists()) == 0 {
-					// An empty group is a row with a plus, not a grey sentence
-					// (§10-1): the row itself creates the first playlist.
-					row := ui.Row(c).FillWidth().Height(30).PaddingX(tokens.Space10).
-						Gap(tokens.Space8).Radius(tokens.RadiusSM).AlignItems(ui.Center).Focusable()
-					if row.Hovered() {
-						row.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
+					if len(s.Playlists()) == 0 {
+						row := ui.Row().Style(
+							style.Width(style.Fill),
+							style.Height(30),
+							style.Padding(0, tokens.Space10, 0, tokens.Space10),
+							style.Gap(tokens.Space8),
+							style.Radius(d.Radius(tokens.RadiusSM)),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(d.P.Hover)),
+							style.Pressed(style.Scale(0.98)),
+						).Focusable()
+						row.OnClick(func() {
+							s.BeginCreatePlaylist()
+							s.OpenPage(model.PagePlaylists)
+						})
+						row.Children(func() {
+							ui.Icon(components.IconQueue).Style(style.FontSize(tokens.IconInline), style.TextColor(d.P.TextTertiary))
+							d.Text(tokens.Small, "还没有歌单").Style(style.TextColor(d.P.TextTertiary), style.Grow(1))
+							ui.Icon(components.IconPlus).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.TextTertiary))
+						})
 					}
-					if row.Clicked() {
-						s.BeginCreatePlaylist()
-						s.OpenPage(model.PagePlaylists)
-					}
-					row.Children(func() {
-						ui.Icon(c, components.IconQueue).FontSize(tokens.IconInline).
-							TextColor(d.P.TextTertiary)
-						d.Text(c, tokens.Small, "还没有歌单").TextColor(d.P.TextTertiary).Grow(1)
-						ui.Icon(c, components.IconPlus).FontSize(tokens.IconCompact).
-							TextColor(d.P.TextTertiary)
-					})
-				}
+				})
 			})
 		})
-		ui.Box(c).Height(1).FillWidth().Background(d.P.Border)
-		ui.Box(c).Height(tokens.Space10)
-		navItem(c, d, s, components.IconSettings, "设置", model.PageSettings, 0)
-		ui.Box(c).Height(tokens.Space12)
+		ui.Box().Style(style.Height(1), style.Width(style.Fill), style.Background(d.HairlineColor()))
+		ui.Box().Style(style.Height(tokens.Space10))
+		navItem(d, s, components.IconSettings, "设置", model.PageSettings, nil)
+		ui.Box().Style(style.Height(tokens.Space12))
 	})
 }
 
-// brand is the sidebar header: the app icon and name.
-func brand(c *ui.Context, d components.Design) {
-	ui.Row(c).Height(tokens.SidebarItem).Gap(tokens.Space10).AlignItems(ui.Center).Children(func() {
-		components.AppMark(c, d, 30, tokens.IconCompact)
-		d.Text(c, tokens.H3, "听屿").TextColor(d.P.TextPrimary)
+func brand(d components.Design) {
+	ui.Row().Style(style.Height(tokens.SidebarItem), style.Gap(tokens.Space10), style.Align(style.Center)).Children(func() {
+		components.AppMark(d, 30, tokens.IconCompact)
+		d.Text(tokens.H3, "听屿").Style(style.TextColor(d.P.TextPrimary))
 	})
 }
 
-// groupLabel is a group's 11/600 +0.8 label with its tabular count (§10-1).
-func groupLabel(c *ui.Context, d components.Design, label string, count int) {
-	ui.Row(c).Height(24).PaddingX(tokens.Space10).AlignItems(ui.Center).Gap(tokens.Space6).
+func groupLabel(d components.Design, label string, count func() int) {
+	ui.Row().Style(style.Height(24), style.Padding(0, tokens.Space10, 0, tokens.Space10), style.Align(style.Center), style.Gap(tokens.Space6)).
 		Children(func() {
-			d.Text(c, tokens.Overline, label).TextColor(d.P.TextTertiary)
-			ui.Spacer(c)
-			if count > 0 {
-				tokens.Tabular(d.Textf(c, tokens.NumSm, "%d", count)).TextColor(d.P.TextTertiary)
+			d.Text(tokens.Overline, label).Style(style.TextColor(d.P.TextTertiary))
+			ui.Spacer()
+			if count != nil {
+				ui.Show(func() bool { return count() > 0 }, func() {
+					tokens.Tabular(ui.Text(func() string { return strconv.Itoa(count()) })).Style(style.FontSize(11), style.FontWeight(500), style.LineHeight(1.30), style.LetterSpacing(0.2), style.TextColor(d.P.TextTertiary))
+				})
 			}
 		})
 }
 
-// navItem is one 34 high destination: its icon, its label, its count, and — when
-// it is the current page — the accent soft face, the accent icon and the 2 px
-// bar on the left (§10-2).
-func navItem(c *ui.Context, d components.Design, s *model.State, icon *ui.SVG, label, page string, count int) {
-	active := s.Page() == page
-	row := ui.Row(c).FillWidth().Height(tokens.SidebarItem).PaddingX(tokens.Space10).
-		Gap(tokens.Space10).Radius(tokens.RadiusSM).AlignItems(ui.Center).Focusable()
-	if active {
-		row.Background(tokens.Blend(d.P.Canvas, d.P.AccentSoft))
-		// Paint the bar instead of laying it out: the icon must stay on the
-		// same x as the group label and the source/playlist rows.
-		row.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(ui.Rect{
-				X: r.X + tokens.Space4,
-				Y: r.Y + (r.H-16)/2,
-				W: 2,
-				H: 16,
-			}, d.P.Accent, 1)
-		})
-	} else if row.Hovered() {
-		row.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
-	}
-	row.OnClick(func() { s.OpenPage(page) })
-	row.Children(func() {
-		color := d.P.TextSecondary
-		if active {
-			color = d.P.Accent
+func navItem(d components.Design, s *model.State, icon *ui.SVG, label, pageID string, count func() int) {
+	isActive := ui.NewMemo(func() bool {
+		return s.PageSignal().Get() == pageID
+	})
+	row := ui.Row().Style(
+		style.Width(style.Fill),
+		style.Height(tokens.SidebarItem),
+		style.Padding(0, tokens.Space10, 0, tokens.Space12),
+		style.Gap(tokens.Space10),
+		style.Radius(d.Radius(tokens.RadiusSM)),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Pressed(style.Scale(0.98)),
+		style.Dynamic(func() style.Attr {
+			if isActive.Get() {
+				return style.Background(d.P.AccentSoft)
+			}
+			return style.Hover(style.Background(d.P.Hover))
+		}),
+	).Focusable()
+	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if !isActive.Peek() {
+			return
 		}
-		ui.Icon(c, icon).FontSize(tokens.IconCompact).TextColor(color)
-		d.Text(c, tokens.Body, label).TextColor(color).Grow(1)
-		if count > 0 {
-			tokens.Tabular(d.Textf(c, tokens.NumSm, "%d", count)).TextColor(d.P.TextTertiary)
+		p.Fill(ui.Rect{
+			X: r.X + tokens.Space4,
+			Y: r.Y + (r.H-16)/2,
+			W: 3,
+			H: 16,
+		}, d.P.Accent, 1.5)
+	})
+	ui.Effect(func() {
+		_ = isActive.Get()
+		row.Repaint()
+	})
+	row.OnClick(func() { s.OpenPage(pageID) })
+	row.Children(func() {
+		colorFn := func() style.Color {
+			if isActive.Get() {
+				return d.P.Accent
+			}
+			return d.P.TextSecondary
+		}
+		ui.Icon(icon).Style(style.FontSize(tokens.IconCompact), style.TextColor(colorFn))
+		d.Text(tokens.Body, label).Style(style.TextColor(colorFn), style.Grow(1))
+		if count != nil {
+			ui.Show(func() bool { return count() > 0 }, func() {
+				tokens.Tabular(ui.Text(func() string { return strconv.Itoa(count()) })).Style(style.FontSize(11), style.FontWeight(500), style.LineHeight(1.30), style.LetterSpacing(0.2), style.TextColor(d.P.TextTertiary))
+			})
 		}
 	})
 }
 
-func handleShortcuts(c *ui.Context, s *model.State) {
-	c.OnShortcut(ui.Cmd, ui.KeyK, func() {
+func handleShortcuts(s *model.State) {
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
 		if s.Palette().Open {
 			s.ClosePalette()
 			return
 		}
 		s.OpenPalette()
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 		if s.Page() != model.PageSearch {
 			s.OpenPage(model.PageSearch)
 		}
 		s.RequestSearchFocus()
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.OpenPage(model.PageSettings) })
-	c.OnShortcut(ui.Cmd, ui.Key1, func() { s.OpenPage(model.PageLibrary) })
-	c.OnShortcut(ui.Cmd, ui.Key2, func() { s.OpenPage(model.PageSearch) })
-	c.OnShortcut(ui.Cmd, ui.Key3, func() { s.OpenPage(model.PageFavorites) })
-	c.OnShortcut(ui.Cmd, ui.Key4, func() { s.OpenPage(model.PageSources) })
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyP, func() { s.OpenStage() })
-	c.OnShortcut(ui.Cmd, ui.KeyL, func() { s.OpenPage(model.PageLyrics) })
-	c.OnShortcut(ui.Cmd, ui.KeyU, func() { s.OpenPage(model.PageQueue) })
-	c.OnShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.OpenPage(model.PageSettings) })
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { s.OpenPage(model.PageLibrary) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { s.OpenPage(model.PageSearch) })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { s.OpenPage(model.PageFavorites) })
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { s.OpenPage(model.PageSources) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() { s.OpenStage() })
+	ui.Shortcut(ui.Cmd, ui.KeyL, func() { s.OpenPage(model.PageLyrics) })
+	ui.Shortcut(ui.Cmd, ui.KeyU, func() { s.OpenPage(model.PageQueue) })
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
+		case s.LyricSearch().Open:
+			s.CloseLyricSearch()
 		case s.Palette().Open:
 			s.ClosePalette()
 		case s.Page() == model.PageStage:
 			s.CloseStage()
 		}
 	})
-	c.OnShortcut(0, ui.KeySpace, func() {
+	ui.Shortcut(0, ui.KeySpace, func() {
 		if a := s.Actions(); a != nil {
 			_ = a.TogglePlayPause()
 		}
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyLeft, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyLeft, func() {
 		if a := s.Actions(); a != nil {
 			_ = a.Previous()
 		}
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyRight, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyRight, func() {
 		if a := s.Actions(); a != nil {
 			_ = a.Next()
 		}
 	})
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyLeft, func() { seekBy(s, -10*time.Second) })
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyRight, func() { seekBy(s, 10*time.Second) })
-	c.OnShortcut(ui.Cmd, ui.KeyUp, func() { volumeBy(s, 0.05) })
-	c.OnShortcut(ui.Cmd, ui.KeyDown, func() { volumeBy(s, -0.05) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyLeft, func() { seekBy(s, -10*time.Second) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyRight, func() { seekBy(s, 10*time.Second) })
+	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { volumeBy(s, 0.05) })
+	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { volumeBy(s, -0.05) })
 }
 
 func seekBy(s *model.State, delta time.Duration) {

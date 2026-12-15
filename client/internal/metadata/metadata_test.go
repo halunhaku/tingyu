@@ -177,7 +177,10 @@ func TestEnrichFillsEveryFieldFromTheSources(t *testing.T) {
 		"albummid":"a","albumname":"叶惠美","interval":269,"singer":[{"name":"周杰伦"}]}]}}}`)
 	lrclib, _ := jsonServer(t, `{"syncedLyrics":"[00:01.00]晴天"}`)
 	enricher := &Enricher{
-		Primary: &QQMusic{HTTP: testHTTP(), Endpoint: qq.URL},
+		// The QQ lyric endpoint answers the search shape here, so it carries no
+		// lyric and LRCLIB answers — the point is that no test touches the real
+		// network.
+		Primary: &QQMusic{HTTP: testHTTP(), Endpoint: qq.URL, LyricsEndpoint: qq.URL},
 		Lyrics:  &LRCLIB{HTTP: testHTTP(), Endpoint: lrclib.URL},
 	}
 	result, err := enricher.Enrich(context.Background(), Input{

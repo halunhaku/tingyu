@@ -15,9 +15,6 @@ package mpv
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
 	"sync"
 	"unsafe"
 
@@ -110,70 +107,93 @@ type Lib struct {
 
 // Open loads libmpv at path. A process may load several handles, but each
 // player creates its own core; tests load one.
+//
+// The path is validated before the loader sees it: it must be an absolute
+// path to a regular file of this process's architecture, and every required
+// mpv symbol must resolve. A missing file, a wrong-architecture DLL and a DLL
+// without the mpv symbols therefore fail with a message naming the cause,
+// instead of a bare "LoadLibrary failed" or a panic from purego.
 func Open(path string) (*Lib, error) {
 	if path == "" {
 		return nil, fmt.Errorf("mpv: no libmpv path (set MPV_LIB or bundle Mpv.framework)")
 	}
-	handle, err := purego.Dlopen(path, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+	resolved := path
+	if !acceptSoname(path) {
+		// A bare SONAME (Linux system libmpv) is resolved by the dynamic
+		// loader, not by the filesystem; everything else must be an absolute
+		// path to a regular file.
+		var err error
+		resolved, err = validateLibrary(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	handle, err := openLibrary(resolved)
 	if err != nil {
-		return nil, fmt.Errorf("mpv: dlopen %s: %w", path, err)
+		return nil, fmt.Errorf("mpv: load %s: %w", resolved, err)
 	}
 	lib := &Lib{handle: handle}
-	purego.RegisterLibFunc(&lib.create, handle, "mpv_create")
-	purego.RegisterLibFunc(&lib.initialize, handle, "mpv_initialize")
-	purego.RegisterLibFunc(&lib.destroy, handle, "mpv_destroy")
-	purego.RegisterLibFunc(&lib.terminateDestroy, handle, "mpv_terminate_destroy")
-	purego.RegisterLibFunc(&lib.setOptionString, handle, "mpv_set_option_string")
-	purego.RegisterLibFunc(&lib.setPropertyString, handle, "mpv_set_property_string")
-	purego.RegisterLibFunc(&lib.setProperty, handle, "mpv_set_property")
-	purego.RegisterLibFunc(&lib.getProperty, handle, "mpv_get_property")
-	purego.RegisterLibFunc(&lib.getPropertyString, handle, "mpv_get_property_string")
-	purego.RegisterLibFunc(&lib.free, handle, "mpv_free")
-	purego.RegisterLibFunc(&lib.command, handle, "mpv_command")
-	purego.RegisterLibFunc(&lib.waitEvent, handle, "mpv_wait_event")
-	purego.RegisterLibFunc(&lib.observeProperty, handle, "mpv_observe_property")
-	purego.RegisterLibFunc(&lib.eventName, handle, "mpv_event_name")
-	purego.RegisterLibFunc(&lib.errorString, handle, "mpv_error_string")
-	purego.RegisterLibFunc(&lib.requestLog, handle, "mpv_request_log_messages")
-	purego.RegisterLibFunc(&lib.hookAdd, handle, "mpv_hook_add")
-	purego.RegisterLibFunc(&lib.hookContinue, handle, "mpv_hook_continue")
-	purego.RegisterLibFunc(&lib.clientAPIVersion, handle, "mpv_client_api_version")
+	symbols := []struct {
+		name string
+		dst  any
+	}{
+		{"mpv_create", &lib.create},
+		{"mpv_initialize", &lib.initialize},
+		{"mpv_destroy", &lib.destroy},
+		{"mpv_terminate_destroy", &lib.terminateDestroy},
+		{"mpv_set_option_string", &lib.setOptionString},
+		{"mpv_set_property_string", &lib.setPropertyString},
+		{"mpv_set_property", &lib.setProperty},
+		{"mpv_get_property", &lib.getProperty},
+		{"mpv_get_property_string", &lib.getPropertyString},
+		{"mpv_free", &lib.free},
+		{"mpv_command", &lib.command},
+		{"mpv_wait_event", &lib.waitEvent},
+		{"mpv_observe_property", &lib.observeProperty},
+		{"mpv_event_name", &lib.eventName},
+		{"mpv_error_string", &lib.errorString},
+		{"mpv_request_log_messages", &lib.requestLog},
+		{"mpv_hook_add", &lib.hookAdd},
+		{"mpv_hook_continue", &lib.hookContinue},
+		{"mpv_client_api_version", &lib.clientAPIVersion},
+	}
+	for _, symbol := range symbols {
+		if err := registerLibFunc(symbol.dst, handle, symbol.name); err != nil {
+			_ = closeLibrary(handle)
+			return nil, fmt.Errorf("mpv: %s is not a usable libmpv (%w)", resolved, err)
+		}
+	}
 	return lib, nil
 }
 
-// LibraryPath resolves libmpv: MPV_LIB, then the app bundle's
-// Contents/Frameworks, then (development only) the media_kit pub cache that
-// ships the same LGPL build the Flutter client distributes.
-func LibraryPath() string {
-	if path := os.Getenv("MPV_LIB"); path != "" {
-		return path
-	}
-	if exe, err := os.Executable(); err == nil {
-		bundled := filepath.Join(filepath.Dir(exe), "..", "Frameworks", "Mpv.framework", "Versions", "A", "Mpv")
-		if info, err := os.Stat(bundled); err == nil && !info.IsDir() {
-			return bundled
+// registerLibFunc turns purego's panic on a missing symbol into an error.
+func registerLibFunc(dst any, handle uintptr, name string) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("missing symbol %s: %v", name, recovered)
 		}
-	}
-	return devLibraryPath()
+	}()
+	purego.RegisterLibFunc(dst, handle, name)
+	return nil
 }
 
-// devLibraryPath finds the newest media_kit_libs_macos_audio in the pub cache.
-// It is a development fallback: the binary still needs an LC_RPATH or the
-// frameworks next to it (scripts/bundle.sh), and a signed binary ignores
-// DYLD_FRAMEWORK_PATH.
-func devLibraryPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+// Close releases the library handle. It is safe twice; the caller must have
+// destroyed every Player first.
+func (l *Lib) Close() error {
+	if l == nil || l.handle == 0 {
+		return nil
 	}
-	pattern := filepath.Join(home, ".pub-cache", "hosted", "pub.dev", "media_kit_libs_macos_audio-*", "macos", "Frameworks", "Mpv.framework", "Versions", "A", "Mpv")
-	matches, err := filepath.Glob(pattern)
-	if err != nil || len(matches) == 0 {
-		return ""
+	handle := l.handle
+	l.handle = 0
+	if err := closeLibrary(handle); err != nil {
+		return fmt.Errorf("mpv: unload: %w", err)
 	}
-	sort.Strings(matches)
-	return matches[len(matches)-1]
+	return nil
 }
+
+// LibraryPath and ResolveLibrary live in the platform files: library_unix.go
+// (macOS bundle, then the pub cache, then the Linux SONAMEs) and
+// library_windows.go.
 
 // ClientAPIVersion returns (major<<16)|minor.
 func (l *Lib) ClientAPIVersion() uint64 { return l.clientAPIVersion() }

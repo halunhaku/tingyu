@@ -51,13 +51,13 @@ func TestEnterOnARowQueuesTheWholeListFromIt(t *testing.T) {
 	list := m.State().Library()
 	for i := 0; i < 40 && list.Selected() < 0; i++ {
 		tt.Key(0, ui.KeyTab)
-		tt.KeyDown(ui.KeyDown)
+		tt.KeyPress(0, ui.KeyDown)
 		frame(tt)
 	}
 	if list.Selected() < 0 {
 		t.Fatalf("the track list never took the keyboard focus; texts %q", tt.Texts())
 	}
-	tt.KeyDown(ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
 	frame(tt)
 	tt.Key(0, ui.KeyEnter)
 	frame(tt)

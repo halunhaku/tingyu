@@ -14,6 +14,10 @@ import (
 // remote sources do produce rows like this).
 const suspiciousTitle = "周杰伦"
 
+// searchLimit is how many hits one search asks for: enough for the scorer to
+// see the studio recording and the live/cover versions around it.
+const searchLimit = 8
+
 // Enricher is the pipeline of metadata_enricher.dart: title cleaning, primary
 // search (QQ), lyrics (LRCLIB then Netease), cover (primary, Netease, iTunes),
 // with the AI fallback cleaning file names no source resolves.
@@ -27,6 +31,7 @@ type Enricher struct {
 	Lyrics         LyricsProvider
 	FallbackLyrics LyricsProvider
 	Cover          CoverLookup
+	MoreLyrics     []LyricSource
 	Log            func(format string, args ...any)
 
 	// ai is set through SetAI because the settings page can change it while a
@@ -141,39 +146,119 @@ func (e *Enricher) Enrich(ctx context.Context, in Input) (Result, error) {
 		result.Title = title
 	}
 
+	// duration is the library's, updated by the first hit that knows better:
+	// every downstream query — LRCLIB above all — needs it to pick a recording.
+	duration := in.Duration
 	needsDuration := in.FillMissingDuration && in.Duration <= 0
+	needsLyrics := strings.TrimSpace(in.Lyrics) == ""
 	needsSearch := !in.HasCover || needsDuration || IsPlaceholderArtist(in.Artist) || IsPlaceholderAlbum(in.Album)
-	if !needsSearch && in.HasCover && strings.TrimSpace(in.Lyrics) != "" {
+	if !needsSearch && in.HasCover && !needsLyrics {
 		result.Changed = result.Title != "" || result.Artist != "" || result.Album != ""
 		result.Skipped = !result.Changed
 		return result, nil
 	}
 
-	query := SearchQuery{Title: queryTitle, Artist: artist, Album: album}
-	var candidate *Candidate
-	var apply func(Candidate)
-	apply = func(hit Candidate) {
-		if hit.Artist != "" {
-			result.Artist = hit.Artist
-		}
-		if hit.Album != "" {
-			result.Album = hit.Album
-		}
-		if in.HasCover {
+	// addSource keeps the provenance list readable: one entry per provider.
+	addSource := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
 			return
 		}
-		if hit.CoverURL != "" {
+		for _, existing := range result.Sources {
+			if existing == name {
+				return
+			}
+		}
+		result.Sources = append(result.Sources, name)
+	}
+
+	query := SearchQuery{Title: queryTitle, Artist: artist, Album: album}
+
+	// fillFromHit folds what a hit knows and the library does not into the
+	// local variables *and* the result. Writing only the result is why lyrics
+	// used to miss: the lyric query kept the placeholder artist, the placeholder
+	// album and a zero duration.
+	fillFromHit := func(hit Candidate) {
+		if IsPlaceholderArtist(artist) && strings.TrimSpace(hit.Artist) != "" {
+			artist = hit.Artist
+			result.Artist = hit.Artist
+		}
+		if IsPlaceholderAlbum(album) && strings.TrimSpace(hit.Album) != "" {
+			album = hit.Album
+			result.Album = hit.Album
+		}
+		if duration <= 0 && hit.Duration > 0 {
+			duration = hit.Duration
+		}
+		query = SearchQuery{Title: queryTitle, Artist: artist, Album: album}
+	}
+
+	var candidate *Candidate
+	searchBest := func(searcher Searcher, want SearchQuery) *Candidate {
+		if searcher == nil {
+			return nil
+		}
+		hits, err := searcher.Search(ctx, want, searchLimit)
+		p.fail(err)
+		return pickBestCandidate(want, hits, duration)
+	}
+	// adopt records the hit that won: its provider, its cover, and — when the
+	// row's title and artist were stored the wrong way round — the corrected
+	// title and artist, which is the only way such a row is ever repaired.
+	adopt := func(searcher Searcher, hit *Candidate, rewritten bool) {
+		if rewritten {
+			if value := strings.TrimSpace(hit.Title); value != "" {
+				queryTitle = value
+				result.Title = value
+			}
+			if value := strings.TrimSpace(hit.Artist); value != "" {
+				artist = value
+				result.Artist = value
+			}
+			if value := strings.TrimSpace(hit.Album); value != "" {
+				album = value
+				result.Album = value
+			}
+			if duration <= 0 && hit.Duration > 0 {
+				duration = hit.Duration
+			}
+			query = SearchQuery{Title: queryTitle, Artist: artist, Album: album}
+		} else {
+			fillFromHit(*hit)
+		}
+		candidate = hit
+		if !in.HasCover && result.CoverURL == "" && hit.CoverURL != "" {
 			result.CoverURL = hit.CoverURL
+		}
+		addSource(searcher.Name())
+	}
+
+	if needsSearch {
+		hit := searchBest(e.Primary, query)
+		if hit == nil {
+			// A title still carrying "(feat. ...)" or a Latin subtitle is
+			// searched again without it: the credit is not part of the name the
+			// catalogue indexes.
+			if cleaned := cleanSearchTitle(queryTitle); cleaned != "" && cleaned != strings.TrimSpace(queryTitle) {
+				hit = searchBest(e.Primary, SearchQuery{Title: cleaned, Artist: artist, Album: album})
+			}
+		}
+		if hit != nil {
+			adopt(e.Primary, hit, false)
 		}
 	}
 
-	if needsSearch && e.Primary != nil {
-		hits, err := e.Primary.Search(ctx, query, 1)
-		p.fail(err)
-		if len(hits) > 0 && hits[0].MatchesTitle(queryTitle) {
-			candidate = &hits[0]
-			apply(*candidate)
-			result.Sources = append(result.Sources, e.Primary.Name())
+	// A row whose title and artist were stored the wrong way round
+	// (title="房东的猫", artist="树人的梦境 (The tree's dreamscape)") is searched again with the two
+	// swapped. An ambiguous file name, or a placeholder album next to two real
+	// names, is enough to try — that is what the rows already in the library
+	// look like.
+	swapAllowed := parsed.AmbiguousOrder ||
+		(!IsPlaceholderArtist(in.Artist) && strings.TrimSpace(in.Title) != "" && IsPlaceholderAlbum(in.Album))
+	if candidate == nil && needsSearch && swapAllowed && !IsPlaceholderArtist(artist) {
+		swapQuery := SearchQuery{Title: cleanSearchTitle(artist), Artist: cleanSearchTitle(queryTitle)}
+		if hit := searchBest(e.Primary, swapQuery); hit != nil {
+			adopt(e.Primary, hit, true)
 		}
 	}
 
@@ -183,55 +268,104 @@ func (e *Enricher) Enrich(ctx context.Context, in Input) (Result, error) {
 		cleaned, aiErr := e.currentAI().CleanFilenames(ctx, []AIInput{{ID: "1", Filename: in.Title}})
 		if !p.fail(aiErr) {
 			if hit, ok := cleaned["1"]; ok && hit.Title != "" {
+				queryTitle = hit.Title
 				result.Title = hit.Title
 				if hit.Artist != "" {
-					result.Artist = hit.Artist
 					artist = hit.Artist
+					result.Artist = hit.Artist
 				}
 				if hit.Album != "" {
-					result.Album = hit.Album
 					album = hit.Album
+					result.Album = hit.Album
 				}
-				queryTitle = hit.Title
-				result.Sources = append(result.Sources, "ai")
 				query = SearchQuery{Title: queryTitle, Artist: artist, Album: album}
-				if e.Primary != nil {
-					hits, err := e.Primary.Search(ctx, query, 1)
-					p.fail(err)
-					if len(hits) > 0 && hits[0].MatchesTitle(queryTitle) {
-						candidate = &hits[0]
-						apply(*candidate)
-						result.Sources = append(result.Sources, e.Primary.Name())
-					}
+				addSource("ai")
+				if found := searchBest(e.Primary, query); found != nil {
+					adopt(e.Primary, found, false)
 				}
 			}
 		}
 	}
 
-	// Lyrics: LRCLIB first, Netease as the fallback (which needs its own
-	// candidate id, so a Netease search may run here or be reused by the cover
-	// step below).
+	// Netease is the metadata fallback as well as the lyric fallback: when the
+	// primary found nothing, its artist, album, cover and duration still beat
+	// placeholders. It keeps its own candidate because its lyrics endpoint needs
+	// the id; the same search serves the lyric and cover steps below.
 	var fallbackCandidate *Candidate
+	fallbackSearched := false
+	fallbackSwapped := false
 	needFallbackSearch := func() *Candidate {
-		if fallbackCandidate != nil || e.Fallback == nil {
+		if fallbackSearched || e.Fallback == nil {
 			return fallbackCandidate
 		}
-		hits, err := e.Fallback.Search(ctx, query, 1)
-		p.fail(err)
-		if len(hits) > 0 && hits[0].MatchesTitle(queryTitle) {
-			fallbackCandidate = &hits[0]
+		fallbackSearched = true
+		hit := searchBest(e.Fallback, query)
+		if hit == nil {
+			if cleaned := cleanSearchTitle(queryTitle); cleaned != "" && cleaned != strings.TrimSpace(queryTitle) {
+				hit = searchBest(e.Fallback, SearchQuery{Title: cleaned, Artist: artist, Album: album})
+			}
 		}
+		if hit == nil && swapAllowed && !IsPlaceholderArtist(artist) {
+			hit = searchBest(e.Fallback, SearchQuery{Title: cleanSearchTitle(artist), Artist: cleanSearchTitle(queryTitle)})
+			if hit != nil {
+				fallbackSwapped = true
+			}
+		}
+		fallbackCandidate = hit
 		return fallbackCandidate
 	}
-	if strings.TrimSpace(in.Lyrics) == "" {
-		lyricsQuery := LyricsQuery{Title: queryTitle, Artist: artist, Album: album, Duration: in.Duration}
+	if candidate == nil && needsSearch && e.Fallback != nil {
+		if hit := needFallbackSearch(); hit != nil {
+			if fallbackSwapped {
+				if value := strings.TrimSpace(hit.Title); value != "" {
+					queryTitle = value
+					result.Title = value
+				}
+				if value := strings.TrimSpace(hit.Artist); value != "" {
+					artist = value
+					result.Artist = value
+				}
+				if value := strings.TrimSpace(hit.Album); value != "" {
+					album = value
+					result.Album = value
+				}
+				if duration <= 0 && hit.Duration > 0 {
+					duration = hit.Duration
+				}
+				query = SearchQuery{Title: queryTitle, Artist: artist, Album: album}
+			} else {
+				fillFromHit(*hit)
+			}
+			if !in.HasCover && result.CoverURL == "" && hit.CoverURL != "" {
+				result.CoverURL = hit.CoverURL
+			}
+			addSource(e.Fallback.Name())
+		}
+	}
+
+	// Lyrics, in the order that costs the least and hits the most: the primary
+	// source's own lyric endpoint (QQ, whose search hit already carries the id),
+	// then LRCLIB with the metadata just learnt, then Netease, then the extra
+	// sources (QQ search fallback, Kugou).
+	if needsLyrics {
+		lyricsQuery := LyricsQuery{Title: queryTitle, Artist: artist, Album: album, Duration: duration}
 		lyrics := ""
-		if e.Lyrics != nil {
+		if candidate != nil && candidate.SourceID != "" {
+			if provider, ok := e.Primary.(LyricsProvider); ok {
+				text, err := provider.Lyrics(ctx, lyricsQuery, candidate)
+				p.fail(err)
+				if text != "" {
+					lyrics = text
+					addSource(provider.Name())
+				}
+			}
+		}
+		if lyrics == "" && e.Lyrics != nil {
 			text, err := e.Lyrics.Lyrics(ctx, lyricsQuery, nil)
 			p.fail(err)
 			if text != "" {
 				lyrics = text
-				result.Sources = append(result.Sources, e.Lyrics.Name())
+				addSource(e.Lyrics.Name())
 			}
 		}
 		if lyrics == "" && e.FallbackLyrics != nil {
@@ -240,8 +374,16 @@ func (e *Enricher) Enrich(ctx context.Context, in Input) (Result, error) {
 				p.fail(err)
 				if text != "" {
 					lyrics = text
-					result.Sources = append(result.Sources, e.FallbackLyrics.Name())
+					addSource(e.FallbackLyrics.Name())
 				}
+			}
+		}
+		if lyrics == "" {
+			text, source, err := findExtraLyrics(ctx, e.MoreLyrics, lyricsQuery)
+			p.fail(err)
+			if text != "" {
+				lyrics = text
+				addSource(source)
 			}
 		}
 		result.Lyrics = lyrics
@@ -251,7 +393,7 @@ func (e *Enricher) Enrich(ctx context.Context, in Input) (Result, error) {
 	if !in.HasCover && result.CoverURL == "" && e.Fallback != nil {
 		if hit := needFallbackSearch(); hit != nil && hit.CoverURL != "" {
 			result.CoverURL = hit.CoverURL
-			result.Sources = append(result.Sources, e.Fallback.Name())
+			addSource(e.Fallback.Name())
 		}
 	}
 	if !in.HasCover && result.CoverURL == "" && e.Cover != nil {
@@ -259,15 +401,15 @@ func (e *Enricher) Enrich(ctx context.Context, in Input) (Result, error) {
 		p.fail(err)
 		if url != "" {
 			result.CoverURL = url
-			result.Sources = append(result.Sources, e.Cover.Name())
+			addSource(e.Cover.Name())
 		}
 	}
 
-	if needsDuration && candidate != nil && candidate.Duration > 0 {
-		result.Duration = candidate.Duration
+	if needsDuration && duration > 0 {
+		result.Duration = duration
 	}
-	if result.Duration > 0 && result.Sources == nil {
-		result.Sources = append(result.Sources, "duration")
+	if result.Duration > 0 && len(result.Sources) == 0 {
+		addSource("duration")
 	}
 
 	result.Changed = result.Title != "" || result.Artist != "" || result.Album != "" ||
@@ -302,13 +444,14 @@ func (e *Enricher) FetchLyrics(ctx context.Context, query LyricsQuery) (string, 
 		}
 	}
 	if e.FallbackLyrics != nil && e.Fallback != nil {
-		hits, err := e.Fallback.Search(ctx, SearchQuery{Title: query.Title, Artist: query.Artist, Album: query.Album}, 1)
+		search := SearchQuery{Title: query.Title, Artist: query.Artist, Album: query.Album}
+		hits, err := e.Fallback.Search(ctx, search, searchLimit)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
-		} else if len(hits) > 0 && hits[0].MatchesTitle(query.Title) {
-			text, err := e.FallbackLyrics.Lyrics(ctx, query, &hits[0])
+		} else if hit := pickBestCandidate(search, hits, query.Duration); hit != nil {
+			text, err := e.FallbackLyrics.Lyrics(ctx, query, hit)
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
@@ -316,6 +459,13 @@ func (e *Enricher) FetchLyrics(ctx context.Context, query LyricsQuery) (string, 
 				return text, nil
 			}
 		}
+	}
+	text, _, extraErr := findExtraLyrics(ctx, e.MoreLyrics, query)
+	if text != "" {
+		return text, nil
+	}
+	if firstErr == nil {
+		firstErr = extraErr
 	}
 	return "", firstErr
 }

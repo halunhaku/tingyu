@@ -34,7 +34,7 @@ func TestQuarkFolderPickerNavigationConfirmationAndCancel(t *testing.T) {
 		m.SetActions(a)
 		s.SetSources([]library.Source{{ID: "q", Name: "夸克音乐", Kind: model.SourceKindQuark, QuarkFolderFID: "0"}})
 		s.OpenPage(model.PageSources)
-		tt := ui.NewTester(m.View, size[0], size[1])
+		tt := ui.NewTester(m.View, float32(size[0]), float32(size[1]))
 		frame(tt)
 		if err := tt.Click("来源操作"); err != nil {
 			t.Fatal(err)

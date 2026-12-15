@@ -65,7 +65,8 @@ func main() {
 			}
 			for _, page := range pages {
 				page, pal, d := page, pal, d
-				view := func(c *ui.Context) {
+				view := func() {
+					c := ui.Current()
 					s := &scene{c: c, d: d, p: pal, at: at}
 					switch d.Key {
 					case "a":

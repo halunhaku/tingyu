@@ -1,4 +1,4 @@
-//go:build darwin
+package app
 
 // M5's wiring: the metadata pipeline, the cover fetcher and the two write
 // paths (the automatic pass and the manual match) as application actions.
@@ -6,8 +6,6 @@
 // The pipeline is built only when the library is writable. A read-only run
 // (TINGYU_READ_ONLY=1) still shows what is in the library, but the panel says
 // so instead of pretending a write landed (plan §8.1 rule 2).
-
-package app
 
 import (
 	"context"
@@ -43,18 +41,25 @@ func (a *application) initMetadata() {
 	}
 	a.metadataHTTP = sources.NewHTTPClient(metadataHTTPTimeout)
 	http := &metadata.HTTP{Client: a.metadataHTTP, UA: metadata.DefaultUserAgent}
+	// QQ carries its own lyric endpoint, so its search hit is all the direct
+	// lookup needs; the extra sources below are the fallback when a search
+	// misses or the lyric document is not there.
+	qq := metadata.NewQQMusic(http)
+	kugou := metadata.NewKugou(http)
 	enricher := &metadata.Enricher{
-		Primary:        metadata.NewQQMusic(http),
+		Primary:        qq,
 		Fallback:       metadata.NewNetEase(http),
 		Lyrics:         metadata.NewLRCLIB(http),
 		FallbackLyrics: metadata.NewNetEase(http),
 		Cover:          metadata.NewITunes(http),
-		Log:            a.logf,
+		MoreLyrics: []metadata.LyricSource{
+			{Searcher: qq, Lyrics: qq},
+			{Searcher: kugou, Lyrics: kugou},
+		},
+		Log: a.logf,
 	}
 	settings, aiErr := a.loadAISettings()
-	if client := metadata.NewAIClient(settings, a.metadataHTTP); client != nil {
-		enricher.SetAI(client)
-	}
+	// AI recognition is explicitly requested and previewed in the match dialog.
 	store := &images.Store{Dir: a.covers}
 	fetcher := &images.Fetcher{Store: store, Client: a.metadataHTTP, Log: a.logf}
 	a.enricher = enricher
@@ -68,7 +73,7 @@ func (a *application) initMetadata() {
 	a.model.SetMetadataActions(a)
 	a.model.SetAISettings(settings, aiErr)
 	a.model.SetLogf(a.logf)
-	a.logf("metadata: four sources ready (qqmusic / netease / itunes / lrclib); AI fallback ready=%v", settings.Ready())
+	a.logf("metadata: sources ready (qqmusic → lrclib → netease → qq search/kugou); independent AI recognition ready=%v", settings.Ready())
 	a.refreshEnrichmentView("")
 }
 
@@ -150,9 +155,12 @@ func (a *application) publishPass(pass enrich.Pass) {
 	a.updateWindow(func() { a.model.SetEnrichment(view) })
 }
 
-// EnrichAll starts an automatic pass (the settings page's 补全全部). One pass
-// at a time: a second click while one runs is ignored rather than queued.
+// EnrichAll starts an explicit pass, without the automatic session quota.
 func (a *application) EnrichAll() {
+	a.startEnrichment(false)
+}
+
+func (a *application) startEnrichment(automatic bool) {
 	if a.enrich == nil || a.lib == nil {
 		return
 	}
@@ -177,15 +185,30 @@ func (a *application) EnrichAll() {
 			a.enrichCancel = nil
 			a.enrichMu.Unlock()
 		}()
-		a.logf("metadata: pass start")
-		summary := a.enrich.EnrichTargets(ctx, 0, a.publishPass, func() bool { return ctx.Err() != nil })
+		a.logf("metadata: pass start automatic=%v", automatic)
+		var last enrich.Pass
+		progress := func(pass enrich.Pass) {
+			last = pass
+			a.publishPass(pass)
+		}
+		run := a.enrich.EnrichAllTargets
+		if automatic {
+			run = a.enrich.EnrichTargets
+		}
+		summary := run(ctx, 0, progress, func() bool { return ctx.Err() != nil })
 		a.logf("metadata: pass done attempted=%d changed=%d offline=%d skipped=%d failed=%d covers=%d lyrics=%d",
 			summary.Attempted, summary.Changed, summary.Offline, summary.Skipped, summary.Failed, summary.Covers, summary.Lyrics)
 		message := fmt.Sprintf("补全完成：处理 %d 首，变更 %d 首，离线跳过 %d 首，封面 %d、歌词 %d",
 			summary.Attempted, summary.Changed, summary.Offline, summary.Covers, summary.Lyrics)
+		if last.Stopped == "quota" {
+			message = "自动补全已达会话上限，点击「补全全部」可继续处理剩余曲目"
+		} else if last.Stopped == "cancelled" {
+			message = fmt.Sprintf("补全已停止：处理 %d / %d 首", summary.Attempted, last.Total)
+		}
 		view := a.enrichmentView(message, false)
+		view.Stopped = last.Stopped
 		view.Done = summary.Attempted
-		view.Total = summary.Attempted
+		view.Total = last.Total
 		view.Changed = summary.Changed
 		view.Offline = summary.Offline
 		view.Skipped = summary.Skipped
@@ -223,7 +246,7 @@ func (a *application) maybeAutoEnrich(reason string) {
 		return
 	}
 	a.logf("metadata: automatic pass after %s", reason)
-	a.EnrichAll()
+	a.startEnrichment(true)
 }
 
 // EnrichTrack runs the pipeline for one track (the row menu and the stage).
@@ -264,7 +287,11 @@ func (a *application) EnrichTrack(track library.Track) {
 // LoadMatchCandidates searches the sources for the match dialog. The query is
 // the file-name parse of the title, so a dirty row still finds its song.
 func (a *application) LoadMatchCandidates(track library.Track) {
+	requestID := a.model.State().Match().RequestID
 	if a.enricher == nil {
+		a.updateWindow(func() {
+			a.model.State().SetMatchCandidatesForRequest(requestID, nil, "本次构建未接入元数据补全")
+		})
 		return
 	}
 	go func() {
@@ -278,32 +305,22 @@ func (a *application) LoadMatchCandidates(track library.Track) {
 		if metadata.IsPlaceholderAlbum(query.Album) {
 			query.Album = parsed.Album
 		}
-		hits, err := a.enricher.Candidates(ctx, query, 12)
+		hits, failed := a.lyricBrowser().Search(ctx, metadata.LyricsQuery{Title: query.Title, Artist: query.Artist, Album: query.Album, Duration: track.Duration})
 		candidates := make([]model.MatchCandidate, 0, len(hits))
-		for _, hit := range hits {
-			candidates = append(candidates, model.MatchCandidate{
-				Provider: hit.Provider,
-				Title:    hit.Title,
-				Artist:   hit.Artist,
-				Album:    hit.Album,
-				CoverURL: hit.CoverURL,
-				Duration: hit.Duration,
-			})
+		for _, row := range hits {
+			hit := row.Candidate
+			candidates = append(candidates, model.MatchCandidate{Provider: hit.Provider, Title: hit.Title, Artist: hit.Artist, Album: hit.Album, CoverURL: hit.CoverURL, Duration: hit.Duration, SourceID: hit.SourceID, Text: row.Text, Score: row.Score})
 		}
 		message := ""
-		if err != nil {
-			// Offline is shown inside the dialog as "no candidates", which is
-			// the same place a user sees an empty search; it is a hint, not a
-			// blocking error.
-			message = "搜索失败：" + friendlyUpstreamError(err)
-			a.logf("metadata: match search for %q: %v", track.Title, err)
+		if len(failed) > 0 {
+			message = "暂不可用：" + strings.Join(failed, "、")
 		}
-		a.updateWindow(func() { a.model.SetMatchCandidates(candidates, message) })
+		a.updateWindow(func() { a.model.State().SetMatchCandidatesForRequest(requestID, candidates, message) })
 	}()
 }
 
 // ApplyManualMatch writes the user's override, then reports through the model.
-func (a *application) ApplyManualMatch(track library.Track, title, artist, album, coverURL string) {
+func (a *application) ApplyManualMatch(track library.Track, title, artist, album, coverURL, lyrics string) {
 	if a.enrich == nil {
 		a.updateWindow(func() { a.model.MatchFailed("本次构建未接入元数据补全") })
 		return
@@ -317,13 +334,20 @@ func (a *application) ApplyManualMatch(track library.Track, title, artist, album
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		result := a.enrich.ManualMatch(ctx, track, title, artist, album, coverURL)
+		result := a.enrich.ManualMatch(ctx, track, title, artist, album, coverURL, lyrics)
 		view := a.enrichmentView("", false)
 		a.updateWindow(func() {
 			if result.Err != nil {
 				a.logf("metadata: manual match %q failed: %v", track.Title, result.Err)
 				a.model.MatchFailed("写回失败：" + result.Err.Error())
 				return
+			}
+			if a.control != nil {
+				a.control.RefreshMatch(track.ID, result.Fields)
+			}
+			a.model.State().RefreshMatchedTrack(track.ID, result.Fields)
+			if title == "" {
+				title = track.Title
 			}
 			a.model.Invalidate()
 			message := fmt.Sprintf("已写回「%s」：%s", title, describeFields(result.Fields))
@@ -347,13 +371,7 @@ func (a *application) SaveAISettings(settings metadata.AISettings) error {
 	if err := keychain.Set(metadata.AIKeychainAccount, []byte(blob)); err != nil {
 		return err
 	}
-	var client *metadata.AIClient
-	if settings.Ready() {
-		client = metadata.NewAIClient(settings, a.metadataHTTP)
-	}
-	if a.enricher != nil {
-		a.enricher.SetAI(client)
-	}
+	// Saving does not attach AI to automatic or bulk enrichment.
 	a.logf("metadata: AI settings saved enabled=%v preset=%s model=%s key=%s",
 		settings.Enabled, settings.Preset, settings.Model, settings.MaskKey())
 	return nil
@@ -428,4 +446,30 @@ func getenvDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func (a *application) PreviewMatch(hit metadata.LyricCandidate, id uint64, cover bool) {
+	if cover && hit.Candidate.CoverURL != "" && a.enrich != nil && a.enrich.Fetcher != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			name, _, err := a.enrich.Fetcher.Cover(ctx, hit.Candidate.CoverURL)
+			if err == nil {
+				a.updateWindow(func() { a.model.State().SetMatchCover(id, name) })
+			}
+		}()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c := hit.Candidate
+		text, err := a.lyricBrowser().Preview(ctx, metadata.LyricsQuery{Title: c.Title, Artist: c.Artist, Album: c.Album, Duration: c.Duration}, hit)
+		msg := ""
+		if err != nil {
+			msg = "歌词加载失败，可重试或换来源"
+		} else if strings.TrimSpace(text) == "" {
+			msg = "暂无歌词，可换来源"
+		}
+		a.updateWindow(func() { a.model.State().SetMatchPreview(id, text, msg) })
+	}()
 }

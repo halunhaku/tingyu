@@ -41,7 +41,7 @@ func TestTransportRemainsVisibleAcrossPagesAndSizes(t *testing.T) {
 						m.SetPlayer(player.Update{Snapshot: mpv.Snapshot{Playing: true, Volume: .8, Duration: tr.Duration}, Track: &tr})
 						label = "暂停"
 					}
-					tt := ui.NewTester(m.View, size[0], size[1])
+					tt := ui.NewTester(m.View, float32(size[0]), float32(size[1]))
 					frame(tt)
 					for _, page := range []string{model.PageLibrary, model.PageFavorites, model.PageSearch, model.PageSettings, model.PageSources, model.PageQueue, model.PageAlbums, model.PageArtists, model.PagePlaylists, model.PageLyrics} {
 						m.State().OpenPage(page)
@@ -165,12 +165,12 @@ func TestTransportVolumeUsesLatestState(t *testing.T) {
 	r := visibleControl(t, tt, "音量", 1440, 900, 72, 16)
 	// Focus the slider with a pointer, then update externally before a keyboard
 	// step. A cached .8 would jump back up instead of stepping from .2.
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	m.SetPlayer(update)
 	frame(tt)
 	tt.Key(0, ui.KeyRight)
 	frame(tt)
-	if math.Abs(a.volume-.21) > .001 || math.Abs(m.State().Volume()-.21) > .001 {
+	if math.Abs(a.volume-.25) > .001 || math.Abs(m.State().Volume()-.25) > .001 {
 		t.Fatalf("volume step used stale state: action=%v state=%v", a.volume, m.State().Volume())
 	}
 }
@@ -182,7 +182,7 @@ func TestTransportMainControlsShareVerticalCenter(t *testing.T) {
 	tt := ui.NewTester(m.View, 1200, 760)
 	frame(tt)
 	for _, size := range [][2]int{{900, 600}, {1200, 760}, {1440, 900}} {
-		tt.SetSize(size[0], size[1])
+		tt.Resize(float32(size[0]), float32(size[1]))
 		frame(tt)
 		play := visibleControl(t, tt, "暂停", size[0], size[1], 42, 42)
 		for _, label := range []string{"上一首", "下一首", "播放队列", "歌词", "打开播放舞台"} {

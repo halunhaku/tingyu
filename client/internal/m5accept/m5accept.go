@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"github.com/halunhaku/tingyu/client/internal/enrich"
 	"github.com/halunhaku/tingyu/client/internal/images"
@@ -1238,7 +1238,7 @@ func readAISettings() (metadata.AISettings, string) {
 }
 
 // hexColor renders a UI color as #RRGGBB for the record.
-func hexColor(c ui.Color) string {
+func hexColor(c style.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 

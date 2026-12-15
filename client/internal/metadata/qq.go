@@ -2,10 +2,14 @@ package metadata
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // QQMusic is 中文曲库's primary source (qq_music_provider.dart): titles,
@@ -14,7 +18,8 @@ import (
 type QQMusic struct {
 	HTTP *HTTP
 	// Endpoint overrides the public search URL (tests point it at httptest).
-	Endpoint string
+	Endpoint       string
+	LyricsEndpoint string
 }
 
 // QQMusicSearchEndpoint is the public search endpoint.
@@ -63,20 +68,54 @@ func (q *QQMusic) Search(ctx context.Context, query SearchQuery, limit int) ([]C
 		title := stringValue(song["songname"])
 		albumMid := stringValue(song["albummid"])
 		album := stringValue(song["albumname"])
-		if mid == "" || title == "" || albumMid == "" {
+		if mid == "" || title == "" {
 			continue
+		}
+		cover := ""
+		if albumMid != "" {
+			cover = CoverURLForAlbumMid(albumMid)
 		}
 		out = append(out, Candidate{
 			Provider: "qqmusic",
 			Title:    title,
 			Artist:   firstSinger(song),
 			Album:    album,
-			CoverURL: CoverURLForAlbumMid(albumMid),
+			CoverURL: cover,
 			SourceID: mid,
 			Duration: time.Duration(numberValue(song["interval"]) * float64(time.Second)),
 		})
 	}
 	return out, nil
+}
+
+const QQMusicLyricsEndpoint = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+
+func (q *QQMusic) Lyrics(ctx context.Context, query LyricsQuery, candidate *Candidate) (string, error) {
+	if candidate == nil || candidate.SourceID == "" {
+		return "", nil
+	}
+	endpoint := q.LyricsEndpoint
+	if endpoint == "" {
+		endpoint = QQMusicLyricsEndpoint
+	}
+	client := q.HTTP
+	if client == nil {
+		client = &HTTP{}
+	}
+	body, err := client.getJSON(ctx, q.Name(), endpoint, url.Values{"songmid": {candidate.SourceID}, "format": {"json"}, "nobase64": {"1"}}, map[string]string{"Referer": "https://y.qq.com"})
+	if err != nil {
+		return "", err
+	}
+	if numberValue(body["code"]) != 0 {
+		return "", &UpstreamError{Provider: q.Name(), URL: endpoint, Err: errors.New("lyrics unavailable")}
+	}
+	text := strings.TrimSpace(stringValue(body["lyric"]))
+	if !strings.ContainsAny(text, "[\n") {
+		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil && utf8.Valid(decoded) && strings.ContainsAny(string(decoded), "[\n") {
+			text = string(decoded)
+		}
+	}
+	return (&OpenCC{}).ToSimplified(html.UnescapeString(text)), nil
 }
 
 // CoverURLForAlbumMid is the 800×800 gtimg template.

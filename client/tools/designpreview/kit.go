@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/images"
@@ -28,58 +29,63 @@ type scene struct {
 	at *data
 }
 
-func (s *scene) col(hex string) ui.Color { return ui.Hex(hex) }
+func (s *scene) col(hex string) style.Color { return style.Hex(hex) }
 
 // t draws text in a role of the direction's scale.
-func (s *scene) t(role, text string, color ui.Color) ui.Element {
+func (s *scene) t(role, text string, color style.Color) ui.Element {
 	st, ok := s.d.Type[role]
 	if !ok {
 		st = s.d.Type["body"]
 	}
-	e := ui.Text(s.c, text).FontSize(st.Size).FontWeight(st.Weight).LineHeight(st.Height)
-	if st.Track != 0 {
-		e.LetterSpacing(st.Track)
+	attrs := []style.Attr{
+		style.FontSize(st.Size),
+		style.FontWeight(style.Weight(st.Weight)),
+		style.LineHeight(st.Height),
+		style.TextColor(color),
 	}
-	return e.TextColor(color)
+	if st.Track != 0 {
+		attrs = append(attrs, style.LetterSpacing(st.Track))
+	}
+	return ui.Text(text).Style(attrs...)
 }
 
 // tn draws a number, with tabular figures so times and counts do not dance.
-func (s *scene) tn(role, text string, color ui.Color) ui.Element {
-	return s.t(role, text, color).FontFeatures("tnum")
+func (s *scene) tn(role, text string, color style.Color) ui.Element {
+	return s.t(role, text, color).Style(style.FontFeatures("tnum"))
 }
 
-func (s *scene) fill(w, h float32, color ui.Color, radius float32) ui.Element {
-	e := ui.Box(s.c).Width(w).Height(h).Background(color)
+func (s *scene) fill(w, h float32, color style.Color, radius float32) ui.Element {
+	attrs := []style.Attr{style.Width(w), style.Height(h), style.Background(color)}
 	if radius > 0 {
-		e.Radius(radius)
+		attrs = append(attrs, style.Radius(radius))
 	}
-	return e
+	return ui.Box().Style(attrs...)
 }
 
 // hoverFace is the transient hover tint: a few percent of ink, or of light in
 // the dark theme, so it works over any surface.
-func (s *scene) hoverFace() ui.Color {
+func (s *scene) hoverFace() style.Color {
 	if s.p.Dark {
-		return ui.RGBA(255, 255, 255, 0.07)
+		return style.RGBA(255, 255, 255, 0.07)
 	}
-	return ui.RGBA(20, 20, 22, 0.05)
+	return style.RGBA(20, 20, 22, 0.05)
 }
 
-func (s *scene) hair(w float32, color ui.Color) ui.Element {
-	return ui.Box(s.c).Width(w).Height(1).Background(color)
+func (s *scene) hair(w float32, color style.Color) ui.Element {
+	return ui.Box().Style(style.Width(w), style.Height(1), style.Background(color))
 }
 
-func (s *scene) icon(svg *ui.SVG, size float32, color ui.Color) ui.Element {
-	return ui.Icon(s.c, svg).FontSize(size).TextColor(color)
+func (s *scene) icon(svg *ui.SVG, size float32, color style.Color) ui.Element {
+	return ui.Icon(svg).Style(style.FontSize(size), style.TextColor(color))
 }
 
 // cover draws a cover file with a rounded square, or the note placeholder the
 // app draws for a missing one.
 func (s *scene) cover(name string, w, h, radius float32) ui.Element {
 	if b := s.at.covers.bitmap(name); b != nil {
-		return ui.Image(s.c, b).Size(w, h).Fit(ui.Cover).Radius(radius)
+		return ui.Image(b).Fit(ui.Cover).Style(style.Width(w), style.Height(h), style.Radius(radius))
 	}
-	box := ui.Box(s.c).Size(w, h).Radius(radius).Background(s.col(s.p.SurfaceSunken)).Center()
+	box := ui.Box().Style(style.Width(w), style.Height(h), style.Radius(radius), style.Background(s.col(s.p.SurfaceSunken)), style.Align(style.Center), style.Justify(style.Center))
 	box.Children(func() {
 		s.icon(glyphNote, min(w, h)*0.36, s.col(s.p.Text3))
 	})
@@ -107,7 +113,7 @@ func (s *scene) paintAmbient(p *ui.Painter, r ui.Rect, name string, box ui.Rect,
 // make a sidebar lighter than the content it frames.
 func (s *scene) glass(w, h, radius, clarity float32) ui.Element {
 	tint := s.col(s.p.GlassTint)
-	return ui.Box(s.c).Width(w).Height(h).Radius(radius).Material(glass.Glass{
+	return ui.Box().Style(style.Width(w), style.Height(h), style.Radius(radius)).Material(glass.Glass{
 		Style:   glass.Clear,
 		Tint:    tint.Alpha(s.p.GlassAlpha),
 		Clarity: clarity,
@@ -118,7 +124,7 @@ func (s *scene) glass(w, h, radius, clarity float32) ui.Element {
 // transport pill: Regular glass, which blurs what scrolls under it.
 func (s *scene) glassFrost(w, h, radius, clarity float32) ui.Element {
 	tint := s.col(s.p.GlassTint)
-	return ui.Box(s.c).Width(w).Height(h).Radius(radius).Material(glass.Glass{
+	return ui.Box().Style(style.Width(w), style.Height(h), style.Radius(radius)).Material(glass.Glass{
 		Style:   glass.Regular,
 		Tint:    tint.Alpha(s.p.GlassAlpha),
 		Clarity: clarity,
@@ -127,7 +133,7 @@ func (s *scene) glassFrost(w, h, radius, clarity float32) ui.Element {
 
 // playButton is the one filled accent control: a circle with pause or play.
 func (s *scene) playButton(diameter float32, playing bool) ui.Element {
-	e := ui.Box(s.c).Size(diameter, diameter).Radius(diameter / 2).Background(s.col(s.p.Accent)).Center()
+	e := ui.Box().Style(style.Width(diameter), style.Height(diameter), style.Radius(diameter/2), style.Background(s.col(s.p.Accent)), style.Align(style.Center), style.Justify(style.Center))
 	e.Children(func() {
 		icon := glyphPlay
 		if playing {
@@ -139,8 +145,8 @@ func (s *scene) playButton(diameter float32, playing bool) ui.Element {
 }
 
 // transportButton is a quiet circular button.
-func (s *scene) transportButton(size float32, svg *ui.SVG, color ui.Color) ui.Element {
-	e := ui.Box(s.c).Size(size, size).Radius(size / 2).Center()
+func (s *scene) transportButton(size float32, svg *ui.SVG, color style.Color) ui.Element {
+	e := ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size/2), style.Align(style.Center), style.Justify(style.Center))
 	e.Children(func() { s.icon(svg, size*0.6, color) })
 	return e
 }
@@ -155,16 +161,13 @@ func (s *scene) progress(width, ratio, height, thumb float32) {
 		ratio = 1
 	}
 	filled := max(width*ratio, height)
-	box := ui.Box(s.c).Width(width).Height(max(height, thumb)).Children(func() {
-		track := ui.Box(s.c).Absolute().Left(0).Top((max(height, thumb) - height) / 2).
-			Width(width).Height(height).Radius(height / 2).Background(s.col(s.p.Border))
+	box := ui.Box().Style(style.Width(width), style.Height(max(height, thumb))).Children(func() {
+		track := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top((max(height, thumb)-height)/2), style.Width(width), style.Height(height), style.Radius(height/2), style.Background(s.col(s.p.Border)))
 		_ = track
-		ui.Box(s.c).Absolute().Left(0).Top((max(height, thumb) - height) / 2).
-			Width(filled).Height(height).Radius(height / 2).Background(s.col(s.p.Accent))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top((max(height, thumb)-height)/2), style.Width(filled), style.Height(height), style.Radius(height/2), style.Background(s.col(s.p.Accent)))
 		if thumb > 0 {
-			knob := ui.Box(s.c).Absolute().Left(filled-thumb/2).Top((max(height, thumb)-thumb)/2).
-				Size(thumb, thumb).Radius(thumb / 2).Background(s.col(s.p.Accent))
-			knob.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 70))
+			knob := ui.Box().Style(style.Position(style.Absolute), style.Left(filled-thumb/2), style.Top((max(height, thumb)-thumb)/2), style.Width(thumb), style.Height(thumb), style.Radius(thumb/2), style.Background(s.col(s.p.Accent)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(0, 0, 0, 70)}))
+			_ = knob
 		}
 	})
 	_ = box
@@ -174,15 +177,13 @@ func (s *scene) progress(width, ratio, height, thumb float32) {
 // on a raised pill.
 func (s *scene) segmented(labels []string, active int, height float32) ui.Element {
 	pad := float32(3)
-	trough := ui.Row(s.c).Height(height).Padding(pad).Gap(2).
-		Radius(s.d.Radius.SM + pad).Background(s.col(s.p.SurfaceSunken)).AlignItems(ui.Stretch)
+	trough := ui.Row().Style(style.Height(height), style.Padding(pad), style.Gap(2), style.Radius(s.d.Radius.SM+pad), style.Background(s.col(s.p.SurfaceSunken)), style.Align(style.Stretch))
 	trough.Children(func() {
 		for i, label := range labels {
 			i := i
-			cell := ui.Row(s.c).PaddingX(12).Radius(s.d.Radius.SM).AlignItems(ui.Center).Justify(ui.Center)
+			cell := ui.Row().Style(style.Padding(0, 12, 0, 12), style.Radius(s.d.Radius.SM), style.Align(style.Center), style.Justify(style.Center))
 			if i == active {
-				cell.Background(s.col(s.p.SurfaceRaised))
-				cell.Shadow(1, 1, 2, 0, ui.RGBA(0, 0, 0, 20))
+				cell.Style(style.Background(s.col(s.p.SurfaceRaised)), style.Shadow(style.BoxShadow{X: 1, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(0, 0, 0, 20)}))
 			}
 			cell.Children(func() {
 				color := s.col(s.p.Text2)
@@ -204,16 +205,15 @@ func (s *scene) toggle(on bool) ui.Element {
 	offset := float32(2)
 	if on {
 		track = s.col(s.p.Accent)
-		knobColor = ui.Hex("#FFFFFF")
+		knobColor = style.Hex("#FFFFFF")
 		offset = w - h + 2
 	}
-	box := ui.Box(s.c).Size(w, h).Radius(h / 2).Background(track)
+	box := ui.Box().Style(style.Width(w), style.Height(h), style.Radius(h/2), style.Background(track))
 	if !on {
-		box.Border(1, s.col(s.p.Border))
+		box.Style(style.BorderWidth(1), style.BorderColor(s.col(s.p.Border)))
 	}
 	box.Children(func() {
-		knob := ui.Box(s.c).Absolute().Left(offset).Top(2).Size(h-4, h-4).Radius((h-4)/2).
-			Background(knobColor).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 60))
+		knob := ui.Box().Style(style.Position(style.Absolute), style.Left(offset), style.Top(2), style.Width(h-4), style.Height(h-4), style.Radius((h-4)/2), style.Background(knobColor), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(0, 0, 0, 60)}))
 		_ = knob
 	})
 	return box
@@ -221,11 +221,11 @@ func (s *scene) toggle(on bool) ui.Element {
 
 // pill is a filter chip; active fills with the accent.
 func (s *scene) pill(label string, active bool) ui.Element {
-	e := ui.Row(s.c).Padding(12, 5).Radius(s.d.Radius.Pill).AlignItems(ui.Center)
+	e := ui.Row().Style(style.Padding(12, 5), style.Radius(s.d.Radius.Pill), style.Align(style.Center))
 	if active {
-		e.Background(s.col(s.p.Accent))
+		e.Style(style.Background(s.col(s.p.Accent)))
 	} else {
-		e.Border(1, s.col(s.p.Border))
+		e.Style(style.BorderWidth(1), style.BorderColor(s.col(s.p.Border)))
 	}
 	e.Children(func() {
 		color := s.col(s.p.Text2)
@@ -239,16 +239,13 @@ func (s *scene) pill(label string, active bool) ui.Element {
 
 // field draws a search field or text input face.
 func (s *scene) field(placeholder string, width, height float32, shortcut string) ui.Element {
-	e := ui.Row(s.c).Width(width).Height(height).PaddingX(10).Gap(6).
-		Radius(s.d.Radius.SM).Background(s.col(s.p.SurfaceRaised)).
-		Border(1, s.col(s.p.Border)).AlignItems(ui.Center)
+	e := ui.Row().Style(style.Width(width), style.Height(height), style.Padding(0, 10, 0, 10), style.Gap(6), style.Radius(s.d.Radius.SM), style.Background(s.col(s.p.SurfaceRaised)), style.BorderWidth(1), style.BorderColor(s.col(s.p.Border)), style.Align(style.Center))
 	e.Children(func() {
 		s.icon(glyphSearch, 13, s.col(s.p.Text3))
 		s.t("small", placeholder, s.col(s.p.Text3))
-		ui.Spacer(s.c)
+		ui.Spacer()
 		if shortcut != "" {
-			ui.Row(s.c).Padding(5, 2).Radius(s.d.Radius.XS).
-				Background(s.col(s.p.SurfaceSunken)).Children(func() {
+			ui.Row().Style(style.Padding(5, 2), style.Radius(s.d.Radius.XS), style.Background(s.col(s.p.SurfaceSunken))).Children(func() {
 				s.t("numSm", shortcut, s.col(s.p.Text3))
 			})
 		}
@@ -258,12 +255,11 @@ func (s *scene) field(placeholder string, width, height float32, shortcut string
 
 // button is a quiet button face; primary fills with the accent.
 func (s *scene) button(label string, primary bool, height float32) ui.Element {
-	e := ui.Row(s.c).Height(height).PaddingX(13).Radius(s.d.Radius.SM).
-		AlignItems(ui.Center).Justify(ui.Center)
+	e := ui.Row().Style(style.Height(height), style.Padding(0, 13, 0, 13), style.Radius(s.d.Radius.SM), style.Align(style.Center), style.Justify(style.Center))
 	if primary {
-		e.Background(s.col(s.p.Accent))
+		e.Style(style.Background(s.col(s.p.Accent)))
 	} else {
-		e.Background(s.col(s.p.SurfaceRaised)).Border(1, s.col(s.p.Border))
+		e.Style(style.Background(s.col(s.p.SurfaceRaised)), style.BorderWidth(1), style.BorderColor(s.col(s.p.Border)))
 	}
 	e.Children(func() {
 		color := s.col(s.p.Text)
@@ -276,17 +272,17 @@ func (s *scene) button(label string, primary bool, height float32) ui.Element {
 }
 
 // iconButton is a square quiet icon target.
-func (s *scene) iconButton(size float32, svg *ui.SVG, color ui.Color) ui.Element {
-	e := ui.Box(s.c).Size(size, size).Radius(s.d.Radius.SM).Center()
+func (s *scene) iconButton(size float32, svg *ui.SVG, color style.Color) ui.Element {
+	e := ui.Box().Style(style.Width(size), style.Height(size), style.Radius(s.d.Radius.SM), style.Align(style.Center), style.Justify(style.Center))
 	e.Children(func() { s.icon(svg, size*0.5, color) })
 	return e
 }
 
 // statusDot is a small filled dot with a label.
-func (s *scene) statusDot(color ui.Color, label string) ui.Element {
-	e := ui.Row(s.c).Gap(6).AlignItems(ui.Center)
+func (s *scene) statusDot(color style.Color, label string) ui.Element {
+	e := ui.Row().Style(style.Gap(6), style.Align(style.Center))
 	e.Children(func() {
-		ui.Box(s.c).Size(6, 6).Radius(3).Background(color)
+		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color))
 		s.t("label", label, s.col(s.p.Text2))
 	})
 	return e
@@ -295,18 +291,18 @@ func (s *scene) statusDot(color ui.Color, label string) ui.Element {
 // lyricFill draws a lyric line with the sung part in full contrast and the
 // rest dimmed: the static frame of the word-by-word fill, made of two text
 // runs so it is the same primitive the live transition would use.
-func (s *scene) lyricFill(sung, rest string, on, off ui.Color) ui.Element {
-	return ui.RichText(s.c,
-		ui.Span{Text: sung, Weight: 600, Color: on},
-		ui.Span{Text: rest, Weight: 600, Color: off},
-	)
+func (s *scene) lyricFill(sung, rest string, on, off style.Color) ui.Element {
+	return ui.Spans([]ui.Span{
+		{Text: sung, Style: style.Of(style.FontWeight(600), style.TextColor(on))},
+		{Text: rest, Style: style.Of(style.FontWeight(600), style.TextColor(off))},
+	})
 }
 
 // stageColors extracts the cover's stage palette the way the app does, so the
 // stills show the real M5 colour pipeline rather than hand-picked gradients.
-func (s *scene) stageColors(name string) (ui.Color, ui.Color, bool) {
+func (s *scene) stageColors(name string) (style.Color, style.Color, bool) {
 	if name == "" {
-		return ui.Transparent, ui.Transparent, false
+		return style.Transparent, style.Transparent, false
 	}
 	path := name
 	if !filepath.IsAbs(path) {
@@ -314,7 +310,7 @@ func (s *scene) stageColors(name string) (ui.Color, ui.Color, bool) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ui.Transparent, ui.Transparent, false
+		return style.Transparent, style.Transparent, false
 	}
 	defer f.Close()
 	var img image.Image
@@ -322,11 +318,11 @@ func (s *scene) stageColors(name string) (ui.Color, ui.Color, bool) {
 		img = decoded
 	} else {
 		if _, seekErr := f.Seek(0, 0); seekErr != nil {
-			return ui.Transparent, ui.Transparent, false
+			return style.Transparent, style.Transparent, false
 		}
 		decoded, _, err := image.Decode(f)
 		if err != nil {
-			return ui.Transparent, ui.Transparent, false
+			return style.Transparent, style.Transparent, false
 		}
 		img = decoded
 	}
@@ -334,20 +330,20 @@ func (s *scene) stageColors(name string) (ui.Color, ui.Color, bool) {
 		Dark: s.p.Dark, Canvas: hexRGB(s.p.Canvas), TextPrimary: hexRGB(s.p.Text),
 	})
 	if !ok {
-		return ui.Transparent, ui.Transparent, false
+		return style.Transparent, style.Transparent, false
 	}
 	return pal.Primary.Color(), pal.Secondary.Color(), true
 }
 
 // mix blends two colours, t=0 returning a and t=1 returning b, in sRGB space
 // (the stage tint stays in the same gamut as its tokens).
-func mix(a, b ui.Color, t float32) ui.Color {
+func mix(a, b style.Color, t float32) style.Color {
 	m := func(x, y uint8) uint8 { return uint8(float32(x)*(1-t) + float32(y)*t) }
-	return ui.RGBA(m(a.R, b.R), m(a.G, b.G), m(a.B, b.B), float32(a.A)/255)
+	return style.RGBA(m(a.R, b.R), m(a.G, b.G), m(a.B, b.B), float32(a.A)/255)
 }
 
 func hexRGB(hex string) images.RGB {
-	c := ui.Hex(hex)
+	c := style.Hex(hex)
 	return images.RGB{R: c.R, G: c.G, B: c.B}
 }
 

@@ -152,6 +152,24 @@ func (s *Service) EnrichTrack(ctx context.Context, track library.Track) Result {
 
 // enrich is one track's pipeline run, without the dedupe bookkeeping.
 func (s *Service) enrich(ctx context.Context, track library.Track) Result {
+	return s.enrichConfirmed(ctx, track, nil)
+}
+
+// EnrichRecognized searches using explicitly confirmed AI names, preserving them
+// even when a metadata provider suggests different tags. Existing assets stay.
+func (s *Service) EnrichRecognized(ctx context.Context, track library.Track, names metadata.AIResult) Result {
+	expected := track
+	track.Title = strings.TrimSpace(names.Title)
+	if strings.TrimSpace(names.Artist) != "" {
+		track.Artist = strings.TrimSpace(names.Artist)
+	}
+	if strings.TrimSpace(names.Album) != "" {
+		track.Album = strings.TrimSpace(names.Album)
+	}
+	return s.enrichConfirmed(ctx, track, &names, expected)
+}
+
+func (s *Service) enrichConfirmed(ctx context.Context, track library.Track, confirmed *metadata.AIResult, expected ...library.Track) Result {
 	result := Result{TrackID: track.ID, Title: track.Title}
 	enriched, err := s.Enricher.Enrich(ctx, metadata.Input{
 		Title:               track.Title,
@@ -169,7 +187,7 @@ func (s *Service) enrich(ctx context.Context, track library.Track) Result {
 	result.Offline = enriched.Offline
 	result.Sources = enriched.Sources
 	result.Skipped = enriched.Skipped
-	if !enriched.Changed {
+	if !enriched.Changed && confirmed == nil {
 		return result
 	}
 	fields := library.EnrichmentFields{
@@ -179,7 +197,10 @@ func (s *Service) enrich(ctx context.Context, track library.Track) Result {
 		Lyrics:   enriched.Lyrics,
 		Duration: enriched.Duration,
 	}
-	if enriched.CoverURL != "" {
+	if confirmed != nil {
+		fields.Title, fields.Artist, fields.Album = track.Title, track.Artist, track.Album
+	}
+	if enriched.CoverURL != "" && s.Fetcher != nil {
 		name, _, err := s.Fetcher.Cover(ctx, enriched.CoverURL)
 		if err != nil {
 			// The cover is the one field that can fail alone; the rest still
@@ -193,7 +214,18 @@ func (s *Service) enrich(ctx context.Context, track library.Track) Result {
 	if fields.Empty() {
 		return result
 	}
-	changed, err := s.Library.ApplyEnrichment(ctx, track.ID, fields)
+	if ctx.Err() != nil {
+		result.Err = ctx.Err()
+		return result
+	}
+	var changed bool
+	if guarded, ok := s.Library.(interface {
+		ApplyEnrichmentUnchanged(context.Context, library.Track, library.EnrichmentFields) (bool, error)
+	}); ok && confirmed != nil && len(expected) > 0 {
+		changed, err = guarded.ApplyEnrichmentUnchanged(ctx, expected[0], fields)
+	} else {
+		changed, err = s.Library.ApplyEnrichment(ctx, track.ID, fields)
+	}
 	if err != nil {
 		result.Err = err
 		return result
@@ -223,6 +255,15 @@ type Pass struct {
 // session quota. progress (optional) is called after every track and once at
 // the end; cancel (optional) is polled before each track.
 func (s *Service) EnrichTargets(ctx context.Context, limit int, progress func(Pass), cancel func() bool) Summary {
+	return s.enrichTargets(ctx, limit, progress, cancel, true)
+}
+
+// EnrichAllTargets is an explicit user pass, independent of the automatic quota.
+func (s *Service) EnrichAllTargets(ctx context.Context, limit int, progress func(Pass), cancel func() bool) Summary {
+	return s.enrichTargets(ctx, limit, progress, cancel, false)
+}
+
+func (s *Service) enrichTargets(ctx context.Context, limit int, progress func(Pass), cancel func() bool, automatic bool) Summary {
 	summary := Summary{}
 	if s == nil || s.Library == nil || s.Enricher == nil {
 		return summary
@@ -231,7 +272,7 @@ func (s *Service) EnrichTargets(ctx context.Context, limit int, progress func(Pa
 	if quota == 0 {
 		quota = DefaultSessionQuota
 	}
-	if quota < 0 {
+	if automatic && quota < 0 {
 		return summary
 	}
 	targets, err := s.Library.EnrichmentTargets(ctx, limit)
@@ -257,16 +298,20 @@ func (s *Service) EnrichTargets(ctx context.Context, limit int, progress func(Pa
 		used := s.stats.SessionUsed
 		quotaReached := used >= quota
 		s.mu.Unlock()
-		if quotaReached {
+		if automatic && quotaReached {
 			pass.Stopped = "quota"
 			pass.Finished = true
 			report()
 			return summary
 		}
-		s.mu.Lock()
-		s.stats.SessionUsed++
-		s.mu.Unlock()
+		if automatic {
+			s.mu.Lock()
+			s.stats.SessionUsed++
+			s.mu.Unlock()
+		}
 
+		pass.Current = target.Track.Title
+		report() // Show the current track before waiting for network providers.
 		result := s.EnrichTrack(ctx, target.Track)
 		summary.Attempted++
 		switch {
@@ -298,11 +343,8 @@ func (s *Service) EnrichTargets(ctx context.Context, limit int, progress func(Pa
 	return summary
 }
 
-// ManualMatch writes a user's override: the fields they chose, the cover of the
-// candidate they picked, and — when the track still has no lyrics — a lyric
-// lookup against the chosen metadata. It never touches the session quota:
-// a human action is not the automatic pass.
-func (s *Service) ManualMatch(ctx context.Context, track library.Track, title, artist, album, coverURL string) Result {
+// ManualMatch only writes reviewed fields. Empty lyrics preserve the current text.
+func (s *Service) ManualMatch(ctx context.Context, track library.Track, title, artist, album, coverURL, lyrics string) Result {
 	result := Result{TrackID: track.ID, Title: track.Title}
 	if s == nil || s.Library == nil || s.Enricher == nil {
 		result.Err = errors.New("enrich: service is not configured")
@@ -326,19 +368,16 @@ func (s *Service) ManualMatch(ctx context.Context, track library.Track, title, a
 			fields.CoverArtURL = coverURL
 		}
 	}
-	if strings.TrimSpace(track.Lyrics) == "" {
-		query := metadata.LyricsQuery{Title: fields.Title, Artist: fields.Artist, Album: fields.Album, Duration: track.Duration}
-		if query.Title == "" {
-			query.Title = track.Title
-		}
-		text, err := s.Enricher.FetchLyrics(ctx, query)
-		if err != nil {
-			s.logf("enrich: manual lyrics for %q: %v", track.Title, err)
-		}
-		fields.Lyrics = text
-		result.Sources = []string{"manual"}
+	fields.Lyrics = lyrics
+	var changed bool
+	var err error
+	if guarded, ok := s.Library.(interface {
+		ApplyEnrichmentUnchanged(context.Context, library.Track, library.EnrichmentFields) (bool, error)
+	}); ok {
+		changed, err = guarded.ApplyEnrichmentUnchanged(ctx, track, fields)
+	} else {
+		changed, err = s.Library.ApplyEnrichment(ctx, track.ID, fields)
 	}
-	changed, err := s.Library.ApplyEnrichment(ctx, track.ID, fields)
 	if err != nil {
 		result.Err = err
 		return result

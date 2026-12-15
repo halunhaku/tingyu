@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-12%2B-242428?style=flat-square&logo=apple&logoColor=white" alt="macOS 12 或更高版本" />
+  <img src="https://img.shields.io/badge/macOS-13%2B-242428?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 或更高版本" />
   <img src="https://img.shields.io/badge/Go-1.27-242428?style=flat-square&logo=go&logoColor=00ADD8" alt="Go 1.27" />
   <img src="https://img.shields.io/badge/播放器-libmpv-242428?style=flat-square" alt="播放内核 libmpv" />
   <img src="https://img.shields.io/badge/License-MIT-242428?style=flat-square" alt="MIT 协议" />
@@ -60,7 +60,7 @@
 
 ## 开始使用
 
-听屿目前面向 **macOS 12 及以上版本**，现役客户端位于 `client/`。本地文件夹、WebDAV 和夸克网盘都可以作为音乐来源。
+听屿目前面向 **macOS 13 及以上版本**，现役客户端位于 `client/`。本地文件夹、WebDAV 和夸克网盘都可以作为音乐来源。
 
 1. 打开听屿，选择 **添加音乐来源**。
 2. 选择本地文件夹，或连接你的 WebDAV / 夸克网盘。
@@ -70,7 +70,7 @@
 
 ## 从源码构建
 
-需要 macOS 12+、Go 1.27.3 或兼容版本，以及 Xcode Command Line Tools。首次构建需要联网下载项目固定版本的 mpv / FFmpeg frameworks。
+需要 macOS 13+、Go 1.27.3 或兼容版本，以及 Xcode Command Line Tools。首次构建需要联网下载项目固定版本的 mpv / FFmpeg frameworks。
 
 ```bash
 git clone https://github.com/halunhaku/tingyu.git

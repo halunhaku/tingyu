@@ -104,11 +104,13 @@ func (s *State) OpenSourceForm(kind, editing string) {
 		}
 	}
 	s.sourceForm = form
+	s.BumpOverlay()
 }
 
 // CloseSourceForm hides the form and drops the QR image.
 func (s *State) CloseSourceForm() {
 	s.sourceForm = SourceForm{}
+	s.BumpOverlay()
 }
 
 // SetSourceFormBusy marks the form as waiting and shows a message.
@@ -117,17 +119,20 @@ func (s *State) SetSourceFormBusy(busy bool, message string) {
 	if message != "" {
 		s.sourceForm.Message = message
 	}
+	s.BumpOverlay()
 }
 
 // SetSourceFormMessage updates the form's own message line.
 func (s *State) SetSourceFormMessage(message string) {
 	s.sourceForm.Message = message
+	s.BumpOverlay()
 }
 
 // SetSourceQR shows the QR image and its phase.
 func (s *State) SetSourceQR(bitmap *ui.Bitmap, phase string) {
 	s.sourceForm.QR = bitmap
 	s.sourceForm.QRPhase = phase
+	s.BumpOverlay()
 }
 
 // SourceError returns the re-login sentence of a source, if it has one.
@@ -141,11 +146,13 @@ func (s *State) SetSourceError(sourceID, message string) {
 		s.sourceErrors = map[string]string{}
 	}
 	s.sourceErrors[sourceID] = message
+	s.BumpData()
 }
 
 // ClearSourceError drops a source's error after a successful sync.
 func (s *State) ClearSourceError(sourceID string) {
 	delete(s.sourceErrors, sourceID)
+	s.BumpData()
 }
 
 // Values snapshots the form for an action. The background worker then never
@@ -215,12 +222,15 @@ func (s *State) ApplyQuarkFolders(v SourceFormValues, folders []QuarkFolder, coo
 	if cookie != "" {
 		f.Cookie = cookie
 	}
+	s.BumpOverlay()
 	return true
 }
 func (s *State) OpenQuarkFolders(sourceID string) SourceFormValues {
 	s.OpenSourceForm(SourceKindQuark, sourceID)
 	s.sourceForm.Choosing = true
-	return s.sourceForm.RequestFolders()
+	v := s.sourceForm.RequestFolders()
+	s.BumpOverlay()
+	return v
 }
 
 // InvalidateSourceFormRequest stops replies from an explicitly cancelled login.

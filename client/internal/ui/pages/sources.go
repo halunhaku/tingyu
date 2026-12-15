@@ -1,15 +1,10 @@
 package pages
 
-// The source page of direction A (§4.3, §10-11): one card per source with its
-// last sync and its outcome, a 288 wide information column instead of the three
-// documentation cards the M4 page carried, and the library's real statistics at
-// the bottom. The remote kinds (WebDAV form, Quark QR login, cancel, re-login)
-// are unchanged.
-
 import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
@@ -19,177 +14,201 @@ import (
 )
 
 // Sources is the source management page.
-func Sources(c *ui.Context, d components.Design, s *model.State) {
+func Sources(d components.Design, s *model.State) {
+	c := ui.Current()
+	sizeReader := c.Size()
 	actions := func() {
-		// "添加来源" is the page's main action (§4.3): accent, 32 high, its menu
-		// is where the three kinds start, and the plus is the icon of the still.
-		add := ui.Row(c).Height(tokens.ToolbarControl).PaddingX(tokens.Space12).
-			Gap(tokens.Space6).Radius(tokens.RadiusSM).AlignItems(ui.Center).
-			Background(d.P.Accent).Focusable()
+		add := ui.Row().Style(
+			style.Height(tokens.ToolbarControl),
+			style.Padding(0, tokens.Space12, 0, tokens.Space12),
+			style.Gap(tokens.Space6),
+			style.Radius(d.Radius(tokens.RadiusSM)),
+			style.Align(style.Center),
+			style.Cursor(style.CursorPointer),
+			ui.GradientFill(ui.LinearGradient{
+				From:  d.P.AccentHover,
+				To:    d.P.AccentPressed,
+				Angle: 145,
+			}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: d.P.Accent.Alpha(0.45)}),
+			style.Pressed(style.Scale(0.97)),
+		).Focusable()
 		add.Children(func() {
-			ui.Icon(c, components.IconPlus).FontSize(12).TextColor(d.P.OnAccent)
-			d.Text(c, tokens.Label, "添加来源").TextColor(d.P.OnAccent)
+			ui.Icon(components.IconPlus).Style(style.FontSize(12), style.TextColor(d.P.OnAccent))
+			d.Text(tokens.Label, "添加来源").Style(style.TextColor(d.P.OnAccent))
 		})
 		add.Menu(func(m *ui.Menu) {
-			if m.Item("本地目录…").Chosen() {
+			m.Item("本地目录…").OnClick(func() {
 				if a := s.Actions(); a != nil {
 					a.ChooseDirectory()
 				}
-			}
-			if m.Item("WebDAV…").Chosen() {
+			})
+			m.Item("WebDAV…").OnClick(func() {
 				s.OpenSourceForm(model.SourceKindWebDAV, "")
-			}
-			if m.Item("夸克网盘…").Chosen() {
+			})
+			m.Item("夸克网盘…").OnClick(func() {
 				s.OpenSourceForm(model.SourceKindQuark, "")
-			}
+				if a := s.SourceActionsOf(); a != nil {
+					a.LoginQuark(s.SourceForm().Values())
+				}
+			})
 		})
 	}
 	view := sourcesView(s)
-	// The back arrow is gone for the same reason as settings: the sidebar is
-	// the navigation, and the stills show the page without it (§4.3).
-	Page(c, d, s, "来源", sourceSummary(s), nil, actions, func() {
-		sourceDeleteDialog(c, s, view)
-		ScanPanel(c, d, s.Scan())
-		sourceForm(c, d, s)
-		if len(s.Sources()) == 0 {
-			components.Empty(c, d, components.IconFolder, "还没有音乐来源",
-				"添加一个本地目录、一个 WebDAV 目录或登录夸克网盘。", func() {
-					AddDirectoryButton(c, d, s)
-				})
-			return
-		}
-		width, _ := c.Size()
-		available := width - d.SidebarWidth() - 2*d.PagePadding()
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Gap(0).Children(func() {
-				// The card and the information column sit side by side where
-				// both fit (§4.3's 570 + 288 at 1200); at the 900 floor the
-				// panel moves under the card instead of squeezing it into a
-				// column of ellipses.
-				cards := func() {
-					ui.Column(c).Gap(tokens.Space16).Children(func() {
-						for _, source := range s.Sources() {
-							sourceCard(c, d, s, view, source)
-						}
-					})
-				}
-				if available < 760 {
-					ui.Column(c).Width(min(tokens.SourceCardMax, available)).Gap(tokens.Space24).Children(func() {
-						cards()
-						sourceInfoPanel(c, d)
-					})
-				} else {
-					ui.Row(c).FillWidth().Gap(tokens.Space32).AlignItems(ui.Start).Children(func() {
-						ui.Column(c).Grow(1).MaxWidth(tokens.SourceCardMax).Gap(tokens.Space16).Children(cards)
-						sourceInfoPanel(c, d)
-					})
-				}
-				ui.Box(c).Height(tokens.Space32)
-				sourceStats(c, d, s)
-				ui.Box(c).Height(tokens.Space24)
+	PageDynamic(d, s,
+		func() string { return "来源" },
+		func() string {
+			_ = s.DataVersion()
+			return sourceSummary(s)
+		},
+		nil,
+		actions,
+		func() {
+			sourceDeleteDialog(s, view)
+			ui.Dynamic(func() {
+				_ = s.DataVersion()
+				ScanPanel(d, s.Scan())
 			})
-		})
-	})
+			sourceForm(d, s)
+			ui.Dynamic(func() {
+				_ = s.DataVersion()
+				if len(s.Sources()) == 0 {
+					components.Empty(d, components.IconFolder, "还没有音乐来源",
+						"添加一个本地目录、一个 WebDAV 目录或登录夸克网盘。", func() {
+							AddDirectoryButton(d, s)
+						})
+					return
+				}
+				width := sizeReader.Get().Width
+				available := width - d.SidebarWidth() - 2*d.PagePadding()
+				ui.ScrollView().Style(style.Grow(1)).Children(func() {
+					ui.Column().Style(style.Gap(0)).Children(func() {
+						cards := func() {
+							ui.Column().Style(style.Gap(tokens.Space16)).Children(func() {
+								for _, source := range s.Sources() {
+									sourceCard(d, s, view, source)
+								}
+							})
+						}
+						if available < 760 {
+							ui.Column().Style(style.Width(min(tokens.SourceCardMax, available)), style.Gap(tokens.Space24)).Children(func() {
+								cards()
+								sourceInfoPanel(d)
+							})
+						} else {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space32), style.Align(style.Start)).Children(func() {
+								ui.Column().Style(style.Grow(1), style.MaxWidth(tokens.SourceCardMax), style.Gap(tokens.Space16)).Children(cards)
+								sourceInfoPanel(d)
+							})
+						}
+						ui.Box().Style(style.Height(tokens.Space32))
+						sourceStats(d, s)
+						ui.Box().Style(style.Height(tokens.Space24))
+					})
+				})
+			})
+		},
+	)
 }
 
-// sourceCard is §4.3's card: a 46 DIP icon tile, the name and one meta line, the
-// status dot, then "上次同步 / 同步结果" and the actions row.
-func sourceCard(c *ui.Context, d components.Design, s *model.State, view *sourcesPage, source library.Source) {
-	card := ui.Column(c).FillWidth().Padding(tokens.Space20).Gap(tokens.Space20).
-		Radius(tokens.RadiusLG).Background(d.P.SurfaceRaised).Border(1, d.P.Border)
-	card.Shadow(0, 8, 24, -12, ui.RGBA(20, 20, 20, 40))
+func sourceCard(d components.Design, s *model.State, view *sourcesPage, source library.Source) {
+	card := ui.Column().Style(
+		style.Width(style.Fill),
+		style.Padding(tokens.Space20),
+		style.Gap(tokens.Space20),
+		style.Radius(d.Radius(tokens.RadiusLG)),
+		style.Background(d.P.SurfaceRaised),
+		style.BorderWidth(1),
+		style.BorderColor(d.P.Border),
+		d.CardShadow(),
+	)
 	label, detail := splitSyncStatus(source.SyncStatus)
 	message := s.SourceError(source.ID)
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(tokens.Space12).AlignItems(ui.Center).Children(func() {
-			tile := ui.Box(c).Size(46, 46).Radius(tokens.RadiusMD).
-				Background(tokens.Blend(d.P.SurfaceRaised, d.P.AccentSoft)).Center()
+		ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space12), style.Align(style.Center)).Children(func() {
+			tile := ui.Box().Style(style.Width(46), style.Height(46), style.Radius(d.Radius(tokens.RadiusMD)), style.Background(tokens.Blend(d.P.SurfaceRaised, d.P.AccentSoft)), style.Align(style.Center), style.Justify(style.Center))
 			tile.Children(func() {
-				ui.Icon(c, components.SourceIcon(source.Kind)).FontSize(22).TextColor(d.P.Accent)
+				ui.Icon(components.SourceIcon(source.Kind)).Style(style.FontSize(22), style.TextColor(d.P.Accent))
 			})
-			ui.Column(c).Gap(tokens.Space2).Grow(1).Children(func() {
-				d.Text(c, tokens.H3, source.Name).TextColor(d.P.TextPrimary).SingleLine()
-				d.Text(c, tokens.Small, sourceCardMeta(source)).TextColor(d.P.TextSecondary).SingleLine()
+			ui.Column().Style(style.Gap(tokens.Space2), style.Grow(1)).Children(func() {
+				d.Text(tokens.H3, source.Name).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))
+				d.Text(tokens.Small, sourceCardMeta(source)).Style(style.TextColor(d.P.TextSecondary), style.SingleLine(true))
 			})
-			sourceStatusDot(c, d, label, message)
+			sourceStatusDot(d, label, message)
 		})
-		ui.Box(c).FillWidth().Height(1).Background(d.P.Border)
-		ui.Row(c).FillWidth().Gap(tokens.Space24).Children(func() {
-			ui.Column(c).Gap(tokens.Space4).Children(func() {
-				d.Text(c, tokens.NumSm, "上次同步").TextColor(d.P.TextTertiary)
-				d.Text(c, tokens.Small, sourceSyncTime(source)).TextColor(d.P.TextSecondary)
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(d.HairlineColor()))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space24)).Children(func() {
+			ui.Column().Style(style.Gap(tokens.Space4)).Children(func() {
+				d.Text(tokens.NumSm, "上次同步").Style(style.TextColor(d.P.TextTertiary))
+				d.Text(tokens.Small, sourceSyncTime(source)).Style(style.TextColor(d.P.TextSecondary))
 			})
-			ui.Column(c).Gap(tokens.Space4).Grow(1).Children(func() {
-				d.Text(c, tokens.NumSm, "同步结果").TextColor(d.P.TextTertiary)
+			ui.Column().Style(style.Gap(tokens.Space4), style.Grow(1)).Children(func() {
+				d.Text(tokens.NumSm, "同步结果").Style(style.TextColor(d.P.TextTertiary))
 				result := detail
 				if result == "" {
 					result = "—"
 				}
-				d.Text(c, tokens.Small, result).TextColor(d.P.TextSecondary).SingleLine().
+				d.Text(tokens.Small, result).Style(style.TextColor(d.P.TextSecondary), style.SingleLine(true)).
 					Tooltip(detail)
 			})
 		})
-		ui.Row(c).Gap(tokens.Space8).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Row().Style(style.Gap(tokens.Space8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			scan := s.Scan()
 			syncing := scan.Running && scan.SourceID == source.ID
 			if syncing {
-				if b := d.Button(c, "取消同步"); b.Clicked() {
+				d.Button("取消同步").OnClick(func() {
 					if a := s.SourceActionsOf(); a != nil {
 						a.CancelSourceSync()
 					}
-				}
-			} else if b := d.PrimaryButton(c, "立即同步"); b.Clicked() {
-				if a := s.Actions(); a != nil {
-					a.SyncSource(source)
-				}
+				})
+			} else {
+				d.PrimaryButton("立即同步").OnClick(func() {
+					if a := s.Actions(); a != nil {
+						a.SyncSource(source)
+					}
+				})
 			}
 			if message != "" {
-				if b := d.Button(c, "重新登录"); b.Clicked() {
+				d.Button("重新登录").OnClick(func() {
 					s.OpenSourceForm(source.Kind, source.ID)
-				}
+				})
 			}
-			if b := d.Button(c, "查看曲目"); b.Clicked() {
+			d.Button("查看曲目").OnClick(func() {
 				s.Library().SetSource(source.ID)
 				s.OpenPage(model.PageLibrary)
-			}
-			// The ••• menu keeps the destructive action out of the row, as
-			// §4.3's action row asks.
-			more := ui.Button(c, "").Size(tokens.ToolbarControl, tokens.ToolbarControl).Padding(6).
-				Radius(tokens.RadiusSM).Label("来源操作").Tooltip("更多操作").
-				Background(ui.Transparent).Border(0, ui.Transparent)
+			})
+			more := ui.Button("").Style(style.Width(tokens.ToolbarControl), style.Height(tokens.ToolbarControl), style.Padding(6), style.Radius(d.Radius(tokens.RadiusSM)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).Label("来源操作").Tooltip("更多操作")
 			more.Children(func() {
-				ui.Icon(c, components.IconMore).FontSize(tokens.IconCompact).TextColor(d.P.TextSecondary)
+				ui.Icon(components.IconMore).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.TextSecondary))
 			})
 			more.Menu(func(m *ui.Menu) {
 				if source.Kind == model.SourceKindQuark {
-					if m.Item("更换文件夹…").Chosen() {
+					m.Item("更换文件夹…").OnClick(func() {
 						values := s.OpenQuarkFolders(source.ID)
 						if a := s.QuarkFolderActionsOf(); a != nil {
 							a.BrowseQuarkFolders(values)
 						}
-					}
+					})
 				}
-				if m.Item("删除来源…").Chosen() {
-					view.deleting = source
-					view.confirmOpen = true
-				}
+				m.Item("删除来源…").OnClick(func() {
+					view.deleting.Set(source)
+					view.confirmOpen.Set(true)
+				})
 			})
 		})
 		if message != "" {
-			ui.Row(c).AlignItems(ui.Center).Gap(tokens.Space6).Children(func() {
-				ui.Icon(c, components.IconInfo).FontSize(tokens.IconCompact).TextColor(d.P.Danger)
-				d.Text(c, tokens.Small, message).TextColor(d.P.Danger).Wrap()
+			ui.Row().Style(style.Align(style.Center), style.Gap(tokens.Space6)).Children(func() {
+				ui.Icon(components.IconInfo).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.Danger))
+				d.Text(tokens.Small, message).Style(style.TextColor(d.P.Danger), style.Wrap(true))
 			})
 		}
 		if target := sourceTarget(source); target != "" {
-			d.Text(c, tokens.Small, target).TextColor(d.P.TextTertiary).SingleLine()
+			d.Text(tokens.Small, target).Style(style.TextColor(d.P.TextTertiary), style.SingleLine(true))
 		}
 	})
 }
 
-// sourceStatusDot is the card's state: success, a partial sync (warning) or a
-// failure (danger), with the label the library recorded.
-func sourceStatusDot(c *ui.Context, d components.Design, label, message string) {
+func sourceStatusDot(d components.Design, label, message string) {
 	color := d.P.Success
 	switch {
 	case message != "" || strings.Contains(label, "失败"):
@@ -197,53 +216,45 @@ func sourceStatusDot(c *ui.Context, d components.Design, label, message string) 
 	case !strings.Contains(label, "完成") && !strings.Contains(label, "已同步"):
 		color = d.P.Warning
 	}
-	ui.Row(c).Gap(tokens.Space6).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(color)
-		d.Text(c, tokens.Label, label).TextColor(d.P.TextSecondary)
+	ui.Row().Style(style.Gap(tokens.Space6), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color))
+		d.Text(tokens.Label, label).Style(style.TextColor(d.P.TextSecondary))
 	})
 }
 
-// sourceInfoPanel is the right-hand column that replaced the three cards: the
-// three sentences that are true of every remote source, and what can be added.
-func sourceInfoPanel(c *ui.Context, d components.Design) {
-	ui.Column(c).Width(tokens.SourceInfoWidth).Gap(tokens.Space10).
-		Padding(tokens.Space4, 0, 0, 0).Children(func() {
-		d.Text(c, tokens.H3, "远程来源").TextColor(d.P.TextPrimary)
+func sourceInfoPanel(d components.Design) {
+	ui.Column().Style(style.Width(tokens.SourceInfoWidth), style.Gap(tokens.Space10), style.Padding(tokens.Space4, 0, 0, 0)).Children(func() {
+		d.Text(tokens.H3, "远程来源").Style(style.TextColor(d.P.TextPrimary))
 		for _, line := range []string{
 			"凭据只保存在系统钥匙串，不写入曲库。",
 			"同步可以随时取消，已经扫描的曲目会保留。",
 			"直链过期时会在加载阶段自动刷新一次。",
 		} {
-			row := ui.Row(c).Gap(tokens.Space8).AlignItems(ui.Start)
+			row := ui.Row().Style(style.Gap(tokens.Space8), style.Align(style.Start))
 			row.Children(func() {
-				dot := ui.Box(c).Size(4, 4).Radius(2).Background(d.P.TextTertiary)
-				dot.Margin(7, 0, 0, 0)
-				d.Text(c, tokens.Small, line).TextColor(d.P.TextSecondary).Wrap()
+				ui.Box().Style(style.Width(4), style.Height(4), style.Radius(2), style.Background(d.P.TextTertiary), style.Margin(7, 0, 0, 0))
+				d.Text(tokens.Small, line).Style(style.TextColor(d.P.TextSecondary), style.Wrap(true))
 			})
 		}
-		ui.Box(c).Height(tokens.Space8)
-		ui.Box(c).FillWidth().Height(1).Background(d.P.Border)
-		ui.Box(c).Height(tokens.Space8)
-		d.Text(c, tokens.NumSm, "可添加的类型").TextColor(d.P.TextTertiary)
-		d.Text(c, tokens.Small, "本地目录 · WebDAV · 夸克网盘").TextColor(d.P.TextSecondary)
+		ui.Box().Style(style.Height(tokens.Space8))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(d.P.Border))
+		ui.Box().Style(style.Height(tokens.Space8))
+		d.Text(tokens.NumSm, "可添加的类型").Style(style.TextColor(d.P.TextTertiary))
+		d.Text(tokens.Small, "本地目录 · WebDAV · 夸克网盘").Style(style.TextColor(d.P.TextSecondary))
 	})
 }
 
-// sourceStats is the real numbers at the bottom of the page (§4.3): the five
-// figures the library can answer, including when it last synced.
-func sourceStats(c *ui.Context, d components.Design, s *model.State) {
+func sourceStats(d components.Design, s *model.State) {
 	counts := s.Counts()
-	ui.Row(c).FillWidth().Gap(tokens.Space56).Children(func() {
-		components.Stat(c, d, "曲目", counts.Tracks)
-		components.Stat(c, d, "专辑", counts.Albums)
-		components.Stat(c, d, "艺术家", counts.Artists)
-		components.Stat(c, d, "来源", len(s.Sources()))
-		components.Stat(c, d, "上次同步", lastSyncDate(s.Sources()))
+	ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space56)).Children(func() {
+		components.Stat(d, "曲目", counts.Tracks)
+		components.Stat(d, "专辑", counts.Albums)
+		components.Stat(d, "艺术家", counts.Artists)
+		components.Stat(d, "来源", len(s.Sources()))
+		components.Stat(d, "上次同步", lastSyncDate(s.Sources()))
 	})
 }
 
-// splitSyncStatus splits the library's sentence into its short state and the
-// parenthesised detail ("部分同步（…；新增 23 / 更新 0）").
 func splitSyncStatus(status string) (label, detail string) {
 	label = strings.TrimSpace(status)
 	if i := strings.IndexRune(label, '（'); i >= 0 {
@@ -256,17 +267,14 @@ func splitSyncStatus(status string) (label, detail string) {
 	return label, detail
 }
 
-// sourceCardMeta is the card's one meta line: the kind and the track count.
 func sourceCardMeta(source library.Source) string {
 	kind := sourceKindLabel(source.Kind)
 	if source.Kind == model.SourceKindQuark {
-		// What a quark source actually does, in the card's one line (§4.3).
 		kind = "直链播放"
 	}
 	return kind + " · " + strconv.FormatInt(source.TrackCount, 10) + " 首"
 }
 
-// sourceKindLabel is the user's name for a source kind.
 func sourceKindLabel(kind string) string {
 	switch kind {
 	case model.SourceKindQuark:
@@ -278,7 +286,6 @@ func sourceKindLabel(kind string) string {
 	}
 }
 
-// sourceTarget is the address line under the card's actions.
 func sourceTarget(source library.Source) string {
 	switch {
 	case source.Kind == model.SourceKindWebDAV && source.WebDAVURL != "":
@@ -298,7 +305,6 @@ func sourceTarget(source library.Source) string {
 	}
 }
 
-// sourceSyncTime is the card's "上次同步" value.
 func sourceSyncTime(source library.Source) string {
 	if source.LastSyncedAt.IsZero() {
 		return "—"
@@ -306,7 +312,6 @@ func sourceSyncTime(source library.Source) string {
 	return source.LastSyncedAt.Local().Format("2006-01-02 15:04")
 }
 
-// lastSyncDate is the newest sync among the sources, for the statistics row.
 func lastSyncDate(sources []library.Source) string {
 	var newest library.Source
 	for _, source := range sources {
@@ -320,144 +325,189 @@ func lastSyncDate(sources []library.Source) string {
 	return newest.LastSyncedAt.Local().Format("2006-01-02")
 }
 
-// sourcesPage is the source page's view state: the delete confirmation.
 type sourcesPage struct {
-	confirmOpen bool
-	deleting    library.Source
+	confirmOpen *ui.Signal[bool]
+	deleting    *ui.Signal[library.Source]
 }
 
 func sourcesView(s *model.State) *sourcesPage {
 	if v, ok := s.Transient("sources").(*sourcesPage); ok {
 		return v
 	}
-	v := &sourcesPage{}
+	v := &sourcesPage{
+		confirmOpen: ui.NewSignal(false),
+		deleting:    ui.NewSignal(library.Source{}),
+	}
 	s.SetTransient("sources", v)
 	return v
 }
 
-// sourceDeleteDialog confirms deleting a source. Its tracks go too — that is
-// the point of deleting a source — so the message says how many and that the
-// files on disk are not touched.
-func sourceDeleteDialog(c *ui.Context, s *model.State, v *sourcesPage) {
-	if !v.confirmOpen {
-		return
-	}
-	title := "删除来源「" + v.deleting.Name + "」？"
-	message := "曲库里属于它的 " + model.FormatCount(int(v.deleting.TrackCount), "首") +
-		"会一并移除（含歌单条目与不再被引用的封面）；磁盘上的文件不会被删除。"
-	switch ui.AlertDialog(c, &v.confirmOpen, title, message, "取消", "确认删除") {
-	case 1:
-		if a := s.Actions(); a != nil {
-			a.DeleteSource(v.deleting)
-		}
-		s.DismissSource(v.deleting.ID)
-	}
+func sourceDeleteDialog(s *model.State, v *sourcesPage) {
+	ui.AlertDialog(
+		v.confirmOpen,
+		func() string { return "删除来源「" + v.deleting.Get().Name + "」？" },
+		func() string {
+			return "曲库里属于它的 " + model.FormatCount(int(v.deleting.Get().TrackCount), "首") +
+				"会一并移除（含歌单条目与不再被引用的封面）；磁盘上的文件不会被删除。"
+		},
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{
+			Label:       "确认删除",
+			Destructive: true,
+			OnClick: func() {
+				src := v.deleting.Peek()
+				if a := s.Actions(); a != nil {
+					a.DeleteSource(src)
+				}
+				s.DismissSource(src.ID)
+			},
+		},
+	)
 }
 
-// sourceForm renders the add/re-login panel of one kind.
-func sourceForm(c *ui.Context, d components.Design, s *model.State) {
-	form := s.SourceForm()
-	if !form.Open {
+func sourceForm(d components.Design, s *model.State) {
+	modeMemo := ui.NewMemo(func() string {
+		_ = s.OverlayVersion()
+		form := s.SourceForm()
+		if !form.Open {
+			return "closed"
+		}
 		if form.Choosing {
-			if a := s.SourceActionsOf(); a != nil {
-				a.CancelSourceLogin()
-			}
-			s.CloseSourceForm()
+			return "picker"
 		}
-		return
-	}
-	if form.Choosing {
-		quarkFolderPicker(c, d, s)
-		return
-	}
-	card := ui.Column(c).Gap(tokens.Space10).Padding(tokens.Space16, tokens.Space12).
-		Radius(tokens.RadiusLG).Background(d.P.SurfaceRaised).Border(1, d.P.Border)
-	card.Children(func() {
-		title := "添加 WebDAV 来源"
-		if form.Kind == model.SourceKindQuark {
-			title = "登录夸克网盘"
-		}
-		if form.Editing != "" {
-			title = "重新登录：" + firstNonEmpty(form.Name, "来源")
-		}
-		d.Text(c, tokens.Body, title).TextColor(d.P.TextPrimary)
+		return "form:" + form.Kind + ":" + form.Editing + ":" + strconv.FormatUint(form.Token, 10)
+	})
 
-		sourceField(c, d, "名称", "可选，例如「家里的群晖」", &form.Name)
-		if form.Kind == model.SourceKindWebDAV {
-			sourceField(c, d, "地址", "https://dav.jianguoyun.com/dav/", &form.URL)
-			sourceField(c, d, "账号", "登录名", &form.Username)
-			sourceField(c, d, "密码 / 应用专用密码", "只写入系统钥匙串，不落明文", &form.Password)
-			ui.Row(c).Gap(tokens.Space8).Children(func() {
-				if b := d.Button(c, "添加并同步"); b.Clicked() {
-					if a := s.SourceActionsOf(); a != nil {
-						a.AddWebDAVSource(form.Values())
-					}
-				}
-				if b := d.Button(c, "取消"); b.Clicked() {
-					if a := s.SourceActionsOf(); a != nil {
-						a.CancelSourceLogin()
-					}
-					s.CloseSourceForm()
-				}
-			})
-		} else {
-			if form.QR != nil {
-				ui.Row(c).Gap(tokens.Space12).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, form.QR).Size(tokens.SourceQR, tokens.SourceQR).Fit(ui.Contain)
-					ui.Column(c).Gap(tokens.Space4).Children(func() {
-						d.Text(c, tokens.Small, form.QRPhase).TextColor(d.P.TextSecondary).Wrap()
-						d.Text(c, tokens.Overline, "用手机夸克 App 扫码确认后会自动完成登录。").
-							TextColor(d.P.TextTertiary).Wrap()
+	ui.Dynamic(func() {
+		mode := modeMemo.Get()
+		if mode == "closed" {
+			return
+		}
+		if mode == "picker" {
+			quarkFolderPicker(d, s)
+			return
+		}
+		form := s.SourceForm()
+		card := ui.Column().Style(
+			style.Gap(tokens.Space10),
+			style.Padding(tokens.Space16, tokens.Space20),
+			style.Radius(d.Radius(tokens.RadiusLG)),
+			style.Background(d.P.SurfaceRaised),
+			style.BorderWidth(1),
+			style.BorderColor(d.P.Border),
+			d.CardShadow(),
+		)
+		card.Children(func() {
+			title := "添加 WebDAV 来源"
+			if form.Kind == model.SourceKindQuark {
+				title = "登录夸克网盘"
+			}
+			if form.Editing != "" {
+				title = "重新登录：" + firstNonEmpty(form.Name, "来源")
+			}
+			d.Text(tokens.Body, title).Style(style.TextColor(d.P.TextPrimary))
+
+			sourceField(d, "名称", "可选，例如「家里的群晖」", &form.Name, s.OverlayVersion)
+			if form.Kind == model.SourceKindWebDAV {
+				sourceField(d, "地址", "https://dav.jianguoyun.com/dav/", &form.URL, s.OverlayVersion)
+				sourceField(d, "账号", "登录名", &form.Username, s.OverlayVersion)
+				sourceField(d, "密码 / 应用专用密码", "只写入系统钥匙串，不落明文", &form.Password, s.OverlayVersion)
+				ui.Row().Style(style.Gap(tokens.Space8)).Children(func() {
+					d.Button("添加并同步").OnClick(func() {
+						if a := s.SourceActionsOf(); a != nil {
+							a.AddWebDAVSource(form.Values())
+						}
+					})
+					d.Button("取消").OnClick(func() {
+						if a := s.SourceActionsOf(); a != nil {
+							a.CancelSourceLogin()
+						}
+						s.CloseSourceForm()
 					})
 				})
+			} else {
+				ui.Dynamic(func() {
+					_ = s.OverlayVersion()
+					if form.QR != nil {
+						ui.Row().Style(style.Gap(tokens.Space16), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(
+								style.Padding(tokens.Space8),
+								style.Radius(d.Radius(tokens.RadiusMD)),
+								style.Background(style.Hex("#FFFFFF")),
+								style.BorderWidth(1),
+								style.BorderColor(d.RimColor()),
+								d.CardShadow(),
+							).Children(func() {
+								ui.Image(form.QR).Fit(ui.Contain).Style(style.Width(tokens.SourceQR), style.Height(tokens.SourceQR))
+							})
+							ui.Column().Style(style.Gap(tokens.Space6), style.Grow(1)).Children(func() {
+								d.Text(tokens.Body, form.QRPhase).Style(style.FontWeight(500), style.TextColor(d.P.TextPrimary), style.Wrap(true))
+								d.Text(tokens.Small, "用手机夸克 App 扫码确认后会自动完成登录。").
+									Style(style.TextColor(d.P.TextSecondary), style.Wrap(true))
+							})
+						})
+					}
+				})
+				ui.Row().Style(style.Gap(tokens.Space8)).Children(func() {
+					ui.Dynamic(func() {
+						_ = s.OverlayVersion()
+						label := "扫码登录"
+						if form.QR != nil {
+							label = "刷新二维码"
+						}
+						d.PrimaryButton(label).Disabled(form.Busy).OnClick(func() {
+							if a := s.SourceActionsOf(); a != nil {
+								a.LoginQuark(form.Values())
+							}
+						})
+					})
+					d.Button("停止扫码").OnClick(func() {
+						if a := s.SourceActionsOf(); a != nil {
+							a.CancelSourceLogin()
+						}
+					})
+					d.Button("取消").OnClick(func() {
+						if a := s.SourceActionsOf(); a != nil {
+							a.CancelSourceLogin()
+						}
+						s.CloseSourceForm()
+					})
+				})
+				d.Text(tokens.Overline, "也可以把浏览器里的 Cookie 请求头粘贴到下面（明文仅显示在输入框里，保存进钥匙串）：").
+					Style(style.TextColor(d.P.TextTertiary), style.Wrap(true))
+				sourceField(d, "Cookie", "__pus=…; __puus=…", &form.Cookie, s.OverlayVersion)
+				d.Button("用 Cookie 登录").Disabled(func() bool {
+					_ = s.OverlayVersion()
+					return form.Busy
+				}).OnClick(func() {
+					if a := s.SourceActionsOf(); a != nil {
+						a.AddQuarkSource(form.Values())
+					}
+				})
 			}
-			ui.Row(c).Gap(tokens.Space8).Children(func() {
-				label := "扫码登录"
-				if form.QR != nil {
-					label = "刷新二维码"
+			ui.Dynamic(func() {
+				_ = s.OverlayVersion()
+				if form.Busy {
+					ui.Row().Style(style.Align(style.Center), style.Gap(tokens.Space8)).Children(func() {
+						ui.Spinner()
+						d.Text(tokens.Small, "正在处理…").Style(style.TextColor(d.P.TextSecondary))
+					})
 				}
-				if b := d.Button(c, label).Disabled(form.Busy); b.Clicked() {
-					if a := s.SourceActionsOf(); a != nil {
-						a.LoginQuark(form.Values())
-					}
-				}
-				if b := d.Button(c, "停止扫码"); b.Clicked() {
-					if a := s.SourceActionsOf(); a != nil {
-						a.CancelSourceLogin()
-					}
-				}
-				if b := d.Button(c, "取消"); b.Clicked() {
-					if a := s.SourceActionsOf(); a != nil {
-						a.CancelSourceLogin()
-					}
-					s.CloseSourceForm()
+				if form.Message != "" {
+					d.Text(tokens.Small, form.Message).Style(style.TextColor(d.P.Danger), style.Wrap(true))
 				}
 			})
-			d.Text(c, tokens.Overline, "也可以把浏览器里的 Cookie 请求头粘贴到下面（明文仅显示在输入框里，保存进钥匙串）：").
-				TextColor(d.P.TextTertiary).Wrap()
-			sourceField(c, d, "Cookie", "__pus=…; __puus=…", &form.Cookie)
-			if b := d.Button(c, "用 Cookie 登录").Disabled(form.Busy); b.Clicked() {
-				if a := s.SourceActionsOf(); a != nil {
-					a.AddQuarkSource(form.Values())
-				}
-			}
-		}
-		if form.Busy {
-			ui.Row(c).AlignItems(ui.Center).Gap(tokens.Space8).Children(func() {
-				ui.Spinner(c)
-				d.Text(c, tokens.Small, "正在处理…").TextColor(d.P.TextSecondary)
-			})
-		}
-		if form.Message != "" {
-			d.Text(c, tokens.Small, form.Message).TextColor(d.P.Danger).Wrap()
-		}
+		})
 	})
 }
 
-func sourceField(c *ui.Context, d components.Design, label, hint string, value *string) {
-	ui.Column(c).Gap(4).FillWidth().Children(func() {
-		d.Text(c, tokens.Overline, label).TextColor(d.P.TextTertiary)
-		ui.TextInput(c, value).Placeholder(hint).Label(label).FillWidth()
+func sourceField(d components.Design, label, hint string, value *string, sync func() uint64) {
+	sig := components.BindString(value, sync)
+	ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+		d.Text(tokens.Overline, label).Style(style.TextColor(d.P.TextTertiary))
+		ui.TextInput(sig).Placeholder(hint).OnChange(func() {
+			*value = sig.Peek()
+		}).Label(label).Style(style.Width(style.Fill))
 	})
 }
 

@@ -312,6 +312,7 @@ func (s *State) SetLyricsMode(mode int) {
 		mode = LyricsLines
 	}
 	s.lyricsMode = mode
+	s.BumpPlayer()
 }
 
 // WordsAvailable reports that a line can be highlighted per character.

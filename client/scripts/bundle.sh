@@ -188,7 +188,7 @@ check_plist CFBundleShortVersionString "$version"
 check_plist LSMinimumSystemVersion "$minimum"
 
 [ -f "$app/Contents/Resources/AppIcon.icns" ] || { echo "bundle: no AppIcon.icns from $icon" >&2; fail=1; }
-[ -f "$app/Contents/Resources/libmygo-sqlite3.dylib" ] || { echo "bundle: no SQLite dylib in Resources" >&2; fail=1; }
+[ -f "$app/Contents/Resources/libSqlitecore.dylib" ] || [ -f "$app/Contents/Resources/libmygo-sqlite3.dylib" ] || { echo "bundle: no SQLite dylib in Resources" >&2; fail=1; }
 [ -f "$app/Contents/Frameworks/Mpv.framework/Versions/A/Mpv" ] || { echo "bundle: no libmpv in Frameworks" >&2; fail=1; }
 for f in "${frameworks[@]}"; do
 	codesign --verify --strict "$app/Contents/Frameworks/$f.framework" 2>/dev/null || {

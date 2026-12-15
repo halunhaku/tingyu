@@ -95,16 +95,27 @@ type AlbumList struct {
 	total   int
 	items   []Album
 
-	built   string
-	request string
-	pending <-chan library.AlbumPage
-	err     string
+	built    string
+	request  string
+	pending  <-chan library.AlbumPage
+	err      string
+	onChange func()
+}
+
+// SetOnChange installs a callback invoked when the album list mutates or requests more rows.
+func (l *AlbumList) SetOnChange(fn func()) { l.onChange = fn }
+
+func (l *AlbumList) notify() {
+	if l.onChange != nil {
+		l.onChange()
+	}
 }
 
 // Configure changes the album filter. A different filter returns the list to
 // its first page, as a page change does.
 func (l *AlbumList) Configure(query library.AlbumQuery) {
-	if l.key(query) != l.key(l.query) {
+	changed := l.key(query) != l.key(l.query)
+	if changed {
 		l.pages = 1
 		l.more = false
 		l.items = nil
@@ -114,6 +125,9 @@ func (l *AlbumList) Configure(query library.AlbumQuery) {
 		l.done = false
 	}
 	l.query = query
+	if changed {
+		l.notify()
+	}
 }
 
 func (l *AlbumList) key(q library.AlbumQuery) string {
@@ -211,7 +225,7 @@ func (l *AlbumList) Err() string { return l.err }
 
 func (l *AlbumList) settled(revision, epoch uint64) bool {
 	key := l.key(l.query) + "#" + itoa(revision) + "." + itoa(epoch) + "." + itoa(uint64(l.pages))
-	return l.pending == nil && l.built != "" && l.built == key
+	return !l.more && l.pending == nil && l.built != "" && l.built == key
 }
 
 // RequestMore asks for one more page.
@@ -221,9 +235,11 @@ func (l *AlbumList) RequestMore() {
 	}
 	if l.pages*AlbumPageSize >= l.total {
 		l.done = true
+		l.notify()
 		return
 	}
 	l.more = true
+	l.notify()
 }
 
 // ArtistList is one paged artist aggregate.
@@ -237,15 +253,26 @@ type ArtistList struct {
 	total   int
 	items   []Artist
 
-	built   string
-	request string
-	pending <-chan library.ArtistPage
-	err     string
+	built    string
+	request  string
+	pending  <-chan library.ArtistPage
+	err      string
+	onChange func()
+}
+
+// SetOnChange installs a callback invoked when the artist list mutates or requests more rows.
+func (l *ArtistList) SetOnChange(fn func()) { l.onChange = fn }
+
+func (l *ArtistList) notify() {
+	if l.onChange != nil {
+		l.onChange()
+	}
 }
 
 // Configure changes the artist filter.
 func (l *ArtistList) Configure(query library.ArtistQuery) {
-	if l.key(query) != l.key(l.query) {
+	changed := l.key(query) != l.key(l.query)
+	if changed {
 		l.pages = 1
 		l.more = false
 		l.items = nil
@@ -255,6 +282,9 @@ func (l *ArtistList) Configure(query library.ArtistQuery) {
 		l.done = false
 	}
 	l.query = query
+	if changed {
+		l.notify()
+	}
 }
 
 func (l *ArtistList) key(q library.ArtistQuery) string {
@@ -351,7 +381,7 @@ func (l *ArtistList) Err() string { return l.err }
 
 func (l *ArtistList) settled(revision, epoch uint64) bool {
 	key := l.key(l.query) + "#" + itoa(revision) + "." + itoa(epoch) + "." + itoa(uint64(l.pages))
-	return l.pending == nil && l.built != "" && l.built == key
+	return !l.more && l.pending == nil && l.built != "" && l.built == key
 }
 
 // RequestMore asks for one more page.
@@ -361,9 +391,11 @@ func (l *ArtistList) RequestMore() {
 	}
 	if l.pages*ArtistPageSize >= l.total {
 		l.done = true
+		l.notify()
 		return
 	}
 	l.more = true
+	l.notify()
 }
 
 // Albums returns the albums page's list.

@@ -113,7 +113,7 @@ func (stubMetadataActions) EnrichAll()                        {}
 func (stubMetadataActions) CancelEnrichment()                 {}
 func (stubMetadataActions) EnrichTrack(library.Track)         {}
 func (stubMetadataActions) LoadMatchCandidates(library.Track) {}
-func (stubMetadataActions) ApplyManualMatch(library.Track, string, string, string, string) {
+func (stubMetadataActions) ApplyManualMatch(library.Track, string, string, string, string, string) {
 }
 func (stubMetadataActions) SaveAISettings(metadata.AISettings) error { return nil }
 func (stubMetadataActions) PruneCovers()                             {}

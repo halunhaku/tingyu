@@ -1,6 +1,7 @@
 package components
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
@@ -28,16 +29,10 @@ type tableColumns struct {
 	index, cover, title, artist, album, source, duration, favorite float32
 }
 
-// total is the width the fixed columns ask for; what is left over is the
-// flexible column between 专辑 and 时长.
 func (c tableColumns) total() float32 {
 	return c.index + c.cover + c.title + c.artist + c.album + c.source + c.duration + c.favorite
 }
 
-// tableColumnsFor lays the columns out for the width the table has. The full
-// rhythm needs 862 DIP; a narrower table (the minimum window is 900 wide, so
-// its table is 600) drops 专辑, then 来源, then 艺术家, then narrows 曲名, so
-// the minimum window keeps the row readable instead of clipping it.
 func tableColumnsFor(avail float32, showSource bool) tableColumns {
 	c := tableColumns{
 		index:    tokens.TableIndex,
@@ -72,23 +67,32 @@ func tableColumnsFor(avail float32, showSource bool) tableColumns {
 	return c
 }
 
-// tableWidth is the width the table lays out in: the window minus the sidebar
-// and the page's insets.
-func tableWidth(c *ui.Context, d Design) float32 {
-	width, _ := c.Size()
-	return width - d.SidebarWidth() - 2*d.PagePadding()
+type tableEntryKind int
+
+const (
+	entryTrack tableEntryKind = iota
+	entryLead
+	entryHeader
+)
+
+type tableEntryKey struct {
+	kind   tableEntryKind
+	rowKey model.RowKey
+}
+
+type tableEntry struct {
+	kind  tableEntryKind
+	key   tableEntryKey
+	row   int
+	track library.Track
 }
 
 // TrackTable is the shared track list: a fixed header whose labels sort, and a
-// virtualised list of rows (only the visible ones are built). A single click
-// plays from that row, as the Flutter client does; the leading glyph shows the
-// current track and Enter on the keyboard plays the chosen row.
-func TrackTable(c *ui.Context, d Design, opts TableOptions) {
+// virtualised list of rows (only the visible ones are built).
+func TrackTable(d Design, opts TableOptions) {
+	c := ui.Current()
 	list := opts.List
 	state := opts.State
-	items := list.Items()
-	width := tableWidth(c, d)
-	cols := tableColumnsFor(width, opts.ShowSource)
 	pageScroll := opts.Lead != nil
 	leadRows := 0
 	if opts.Lead != nil {
@@ -99,62 +103,121 @@ func TrackTable(c *ui.Context, d Design, opts TableOptions) {
 	if headerRow {
 		trackOffset++
 	}
+
+	sizeReader := c.Size()
+	widthMemo := ui.NewMemo(func() float32 {
+		return sizeReader.Get().Width - d.SidebarWidth() - 2*d.PagePadding()
+	})
+	colsMemo := ui.NewMemo(func() tableColumns {
+		return tableColumnsFor(widthMemo.Get(), opts.ShowSource)
+	})
+
 	header := func() {
-		row := ui.Row(c).FillWidth().Height(tokens.TableHeaderHeight).AlignItems(ui.Center)
-		row.Children(func() {
-			ui.Box(c).Width(cols.index)
-			ui.Box(c).Width(cols.cover)
-			sortHeader(c, d, list, model.SortTitle, "曲名", cols.title, true)
-			if cols.artist > 0 {
-				sortHeader(c, d, list, model.SortArtist, "艺术家", cols.artist, false)
-			}
-			if cols.album > 0 {
-				sortHeader(c, d, list, model.SortAlbum, "专辑", cols.album, false)
-			}
-			ui.Spacer(c)
-			if opts.ShowSource && cols.source > 0 {
-				headerLabel(c, d, "来源", cols.source)
-			}
-			sortHeader(c, d, list, model.SortDuration, "时长", cols.duration, false)
-			headerLabel(c, d, "", cols.favorite)
+		ui.Dynamic(func() {
+			cols := colsMemo.Get()
+			_ = list.Version()
+			row := ui.Row().Style(
+				style.Width(style.Fill),
+				style.Height(tokens.TableHeaderHeight),
+				style.Padding(0, tokens.Space2, 0, tokens.Space2),
+				style.Align(style.Center),
+				style.BorderWidth(0, 0, 1, 0),
+				style.BorderColor(d.HairlineColor()),
+			)
+			row.Children(func() {
+				ui.Box().Style(style.Width(cols.index))
+				ui.Box().Style(style.Width(cols.cover))
+				sortHeader(d, list, model.SortTitle, "曲名", cols.title, false, false)
+				if cols.artist > 0 {
+					sortHeader(d, list, model.SortArtist, "艺术家", cols.artist, false, false)
+				}
+				if cols.album > 0 {
+					sortHeader(d, list, model.SortAlbum, "专辑", cols.album, false, false)
+				}
+				ui.Spacer()
+				if opts.ShowSource && cols.source > 0 {
+					headerLabel(d, "来源", cols.source)
+				}
+				sortHeader(d, list, model.SortDuration, "时长", cols.duration, false, true)
+				headerLabel(d, "", cols.favorite)
+			})
 		})
 	}
-	// The rows draw their focus ring at paint time, when this list element
-	// holds its state.
-	var tableEl ui.Element
-	trackRow := func(row int) {
-		if row < 0 || row >= len(items) {
-			return
+
+	entries := func() []tableEntry {
+		_ = list.Version()
+		items := list.Items()
+		out := make([]tableEntry, 0, len(items)+trackOffset)
+		if opts.Lead != nil {
+			out = append(out, tableEntry{kind: entryLead, key: tableEntryKey{kind: entryLead}})
 		}
-		rowTrack := items[row]
-		current := state.Player().Track != nil && state.Player().Track.ID == rowTrack.ID
-		selected := list.Selected() == row
-		rowElement := ui.Row(c).FillWidth().Height(d.RowHeight()).
-			AlignItems(ui.Center).PaddingX(tokens.Space2).Radius(tokens.RadiusSM)
-		// Three states (§4.4/§10-5): hover is 5% ink, the chosen row is the
-		// raised surface with a border, and the playing row is the accent
-		// tint with an accent title and the little equalizer. The page behind
-		// is opaque, so the translucent tokens are blended once here.
-		switch {
-		case selected:
-			rowElement.Background(d.P.SurfaceRaised).Border(1, d.P.Border)
-		case current:
-			rowElement.Background(tokens.Blend(d.P.Canvas, d.P.AccentSoft))
-		case rowElement.Hovered():
-			rowElement.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
+		if headerRow {
+			out = append(out, tableEntry{kind: entryHeader, key: tableEntryKey{kind: entryHeader}})
 		}
-		// The keyboard's cursor also shows a 2 px accent ring (§4.4/§11).
-		// The ring is drawn at paint time, when the row's state exists: a
-		// row built during layout cannot ask whether the focus is within it.
-		if selected {
-			rowElement.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				if !tableEl.FocusVisible() {
-					return
-				}
-				p.FocusRing(ui.Rect{X: r.X + 2, Y: r.Y + 2, W: r.W - 4, H: r.H - 4},
-					[4]float32{tokens.RadiusXS, tokens.RadiusXS, tokens.RadiusXS, tokens.RadiusXS})
+		for i, tr := range items {
+			rk := list.RowKeyFor(i)
+			out = append(out, tableEntry{
+				kind:  entryTrack,
+				key:   tableEntryKey{kind: entryTrack, rowKey: rk},
+				row:   i,
+				track: tr,
 			})
 		}
+		return out
+	}
+
+	selKey := ui.NewSignal(tableEntryKey{})
+	ui.Watch(selKey.Get, func(k, prev tableEntryKey) {
+		if k == prev {
+			return
+		}
+		if k.kind == entryTrack {
+			list.SetSelectedByKey(k.rowKey)
+		} else {
+			list.SetSelected(-1)
+		}
+	})
+	ui.Watch(list.SelectedKeySignal().Get, func(rk, prev model.RowKey) {
+		if rk == prev {
+			return
+		}
+		if rk.ID == "" {
+			selKey.Set(tableEntryKey{})
+		} else {
+			selKey.Set(tableEntryKey{kind: entryTrack, rowKey: rk})
+		}
+	})
+
+	var tableEl ui.Element
+	trackRow := func(rowTrack library.Track, row int, lr ui.ListRow) {
+		isCurrent := ui.NewMemo(func() bool {
+			_ = state.PlayerVersion()
+			return state.Player().Track != nil && state.Player().Track.ID == rowTrack.ID
+		})
+		rowElement := ui.Row().Style(
+			style.Width(style.Fill),
+			style.Height(d.RowHeight()),
+			style.Align(style.Center),
+			style.Padding(0, tokens.Space2, 0, tokens.Space2),
+			style.Radius(d.Radius(tokens.RadiusSM)),
+			style.Cursor(style.CursorPointer),
+			style.Dynamic(func() style.Attr {
+				switch {
+				case lr.Selected():
+					return style.Of(style.Background(d.P.SurfaceRaised), style.BorderWidth(1), style.BorderColor(d.P.Border))
+				case isCurrent.Get():
+					return style.Background(d.P.AccentSoft)
+				default:
+					return style.Hover(style.Background(d.P.Hover))
+				}
+			}),
+		)
+		rowElement.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !lr.Selected() || !tableEl.Valid() || !tableEl.FocusVisible() {
+				return
+			}
+			p.FocusRing(ui.Rect{X: r.X + 2, Y: r.Y + 2, W: r.W - 4, H: r.H - 4}, d.Radius(tokens.RadiusXS))
+		})
 		rowElement.OnClick(func() {
 			list.SetSelected(row)
 			playFrom(state, list, row)
@@ -163,109 +226,149 @@ func TrackTable(c *ui.Context, d Design, opts TableOptions) {
 			rowMenu(m, state, rowTrack, opts, row)
 		})
 		rowElement.Children(func() {
-			// Leading glyph: the current track's equalizer, a play hint for
-			// the others. It is not a button; the row itself plays.
-			lead := ui.Box(c).Width(cols.index).Center()
-			lead.Children(func() {
-				if current {
-					NowPlayingBars(c, d, state.Player().Snapshot.Playing)
-				} else {
-					ui.Icon(c, IconPlay).FontSize(11).TextColor(d.P.TextTertiary)
+			ui.Dynamic(func() {
+				cols := colsMemo.Get()
+				lead := ui.Box().Style(style.Width(cols.index), style.Align(style.Center), style.Justify(style.Center))
+				lead.Children(func() {
+					ui.Show(isCurrent.Get, func() {
+						ui.Dynamic(func() {
+							_ = state.PlayerVersion()
+							NowPlayingBars(d, state.Player().Snapshot.Playing)
+						})
+					}, func() {
+						ui.Icon(IconPlay).Style(style.FontSize(11), style.TextColor(d.P.TextTertiary))
+					})
+				})
+				ui.Box().Style(style.Width(cols.cover)).Children(func() {
+					tableCoverCell(d, state, rowTrack)
+				})
+				title := ui.Row().Style(style.Width(cols.title), style.Padding(0, tokens.Space4, 0, tokens.Space4), style.Align(style.Center))
+				title.Children(func() {
+					d.Text(tokens.Body, rowTrack.Title).Style(
+						style.SingleLine(true),
+						style.FontWeight(func() style.Weight {
+							if isCurrent.Get() {
+								return 600
+							}
+							return 400
+						}),
+						style.TextColor(func() style.Color {
+							if isCurrent.Get() {
+								return d.P.Accent
+							}
+							return d.P.TextPrimary
+						}),
+					)
+				})
+				if cols.artist > 0 {
+					cellText(d, rowTrack.Artist, cols.artist, d.P.TextSecondary)
 				}
-			})
-			ui.Box(c).Width(cols.cover).Children(func() {
-				tableCoverCell(c, d, state, rowTrack)
-			})
-			title := ui.Row(c).Width(cols.title).PaddingX(tokens.Space4).AlignItems(ui.Center)
-			title.Children(func() {
-				text := d.Text(c, tokens.Body, rowTrack.Title).TextColor(d.P.TextPrimary).SingleLine()
-				if current {
-					text.TextColor(d.P.Accent)
+				if cols.album > 0 {
+					cellText(d, rowTrack.Album, cols.album, d.P.TextTertiary)
 				}
+				ui.Spacer()
+				if opts.ShowSource && cols.source > 0 {
+					cellText(d, state.SourceName(rowTrack.SourceID), cols.source, d.P.TextTertiary)
+				}
+				ui.Row().Style(style.Width(cols.duration), style.Justify(style.End)).Children(func() {
+					d.Text(tokens.Num, model.FormatDuration(rowTrack.Duration)).Style(style.TextColor(d.P.TextTertiary))
+				})
+				favoriteCell(d, state, rowTrack, cols.favorite)
 			})
-			if cols.artist > 0 {
-				cellText(c, d, rowTrack.Artist, cols.artist, d.P.TextSecondary)
-			}
-			if cols.album > 0 {
-				cellText(c, d, rowTrack.Album, cols.album, d.P.TextTertiary)
-			}
-			ui.Spacer(c)
-			if opts.ShowSource && cols.source > 0 {
-				cellText(c, d, state.SourceName(rowTrack.SourceID), cols.source, d.P.TextTertiary)
-			}
-			ui.Row(c).Width(cols.duration).Justify(ui.End).Children(func() {
-				d.Text(c, tokens.Num, model.FormatDuration(rowTrack.Duration)).TextColor(d.P.TextTertiary)
-			})
-			favoriteCell(c, d, state, rowTrack, cols.favorite)
 		})
 	}
 
-	ui.Column(c).Width(width).Grow(1).Gap(0).Children(func() {
+	ui.Column().Style(
+		style.Width(widthMemo.Get),
+		style.Grow(1),
+		style.Gap(0),
+	).Children(func() {
 		if !pageScroll {
 			header()
 		}
-		// tableEl is the list itself, which the rows ask for the keyboard focus:
-		// at paint time, when the row's ring is due, the list holds its state.
-		rowCount := len(items)
-		var tableState *ui.ListState
-		if pageScroll {
-			tableState = list.BindTableRows(trackOffset, len(items))
-			rowCount += leadRows
-			if headerRow {
-				rowCount++
-			}
-		} else {
-			tableState = list.BindTable()
-		}
-		table := ui.List(c, tableState, rowCount, func(row int) {
-			if pageScroll {
-				switch {
-				case opts.Lead != nil && row == 0:
-					ui.Column(c).FillWidth().Children(opts.Lead)
-					return
-				case headerRow && row == leadRows:
-					header()
-					return
-				case row >= trackOffset && row < trackOffset+len(items):
-					trackRow(row - trackOffset)
-					return
-				default:
-					return
+		table := ui.List(entries, func(e tableEntry) tableEntryKey { return e.key }, func(entry tableEntry, lr ui.ListRow) {
+			switch entry.kind {
+			case entryLead:
+				if opts.Lead != nil {
+					ui.Column().Style(style.Width(style.Fill)).Children(opts.Lead)
 				}
+			case entryHeader:
+				header()
+			case entryTrack:
+				trackRow(entry.track, entry.row, lr)
 			}
-			trackRow(row)
-		}).Grow(1)
-		// The ring belongs to the row the keys are on, not around the whole table.
+		}).Select(selKey).
+			RowLabel(func(e tableEntry) string {
+				if e.kind == entryTrack {
+					return e.track.Title
+				}
+				return ""
+			}).
+			OnActivate(func(entry tableEntry) {
+				if entry.kind == entryTrack {
+					list.SetSelected(entry.row)
+					playFrom(state, list, entry.row)
+				}
+			}).
+			EndReached(func(int) {
+				list.MaybeRequestMoreAt(trackOffset)
+			}).
+			Style(style.Grow(1))
 		table.FocusRing(false)
-		tableEl = table
-		if table.Submitted() {
-			playFrom(state, list, list.Selected())
-		}
+		tableEl = table.Element
+		list.SetViewportHooks(table.Visible, table.AtEnd)
+		ui.OnCleanup(func() {
+			list.SetViewportHooks(nil, nil)
+		})
 	})
-	list.MaybeRequestMoreAt(trackOffset)
 }
 
-// tableCoverCell is the table's cover: 30 DIP in a 44 DIP column, radius 4
-// (§10-5). A track without one keeps the column's space so rows do not jump.
-func tableCoverCell(c *ui.Context, d Design, state *model.State, track library.Track) {
+// tableCoverCell is the table's cover: 30 DIP in a 44 DIP column, radius 4.
+func tableCoverCell(d Design, state *model.State, track library.Track) {
 	if bitmap := state.CoverBitmap(track.CoverArtPath); bitmap != nil {
-		ui.Image(c, bitmap).Size(tokens.TableCover, tokens.TableCover).Fit(ui.Cover).Radius(tokens.RadiusXS)
+		ui.Image(bitmap).Fit(ui.Cover).Style(
+			style.Width(tokens.TableCover),
+			style.Height(tokens.TableCover),
+			style.Radius(d.Radius(tokens.RadiusXS)),
+			style.BorderWidth(1),
+			style.BorderColor(d.RimColor()),
+		)
 	} else {
-		ui.Box(c).Size(tokens.TableCover, tokens.TableCover)
+		ui.Box().Style(
+			style.Width(tokens.TableCover),
+			style.Height(tokens.TableCover),
+			style.Radius(d.Radius(tokens.RadiusXS)),
+			style.Background(d.P.CoverPlaceholder),
+			style.BorderWidth(1),
+			style.BorderColor(d.RimColor()),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(IconMusic).Style(style.FontSize(12), style.TextColor(d.P.TextTertiary.Alpha(0.65)))
+		})
 	}
 }
 
-func sortHeader(c *ui.Context, d Design, list *model.TrackList, field model.SortField, label string, width float32, grow bool) {
-	e := ui.Row(c).AlignItems(ui.Center).Gap(tokens.Space4).Cursor(ui.CursorPointer).Focusable()
-	if grow {
-		e.Grow(1)
-	} else {
-		e.Width(width)
+func sortHeader(d Design, list *model.TrackList, field model.SortField, label string, width float32, grow, alignEnd bool) {
+	attrs := []style.Attr{
+		style.Align(style.Center),
+		style.Gap(tokens.Space4),
+		style.Padding(0, tokens.Space4, 0, tokens.Space4),
+		style.Cursor(style.CursorPointer),
 	}
+	if alignEnd {
+		attrs = append(attrs, style.Justify(style.End))
+	}
+	if grow {
+		attrs = append(attrs, style.Grow(1))
+	} else {
+		attrs = append(attrs, style.Width(width))
+	}
+	e := ui.Row().Style(attrs...).Focusable()
 	active := list.Sort() == field
 	e.OnClick(func() {
 		asc := true
-		if active {
+		if list.Sort() == field {
 			asc = !list.Asc()
 		}
 		list.SetSort(field, asc)
@@ -275,34 +378,31 @@ func sortHeader(c *ui.Context, d Design, list *model.TrackList, field model.Sort
 		if active {
 			color = d.P.TextPrimary
 		}
-		d.Text(c, tokens.Overline, label).TextColor(color)
+		d.Text(tokens.Overline, label).Style(style.TextColor(color))
 		if active {
 			arrow := "↑"
 			if !list.Asc() {
 				arrow = "↓"
 			}
-			d.Text(c, tokens.Overline, arrow).TextColor(d.P.Accent)
+			d.Text(tokens.Overline, arrow).Style(style.TextColor(d.P.Accent))
 		}
 	})
 }
 
-func headerLabel(c *ui.Context, d Design, label string, width float32) {
-	ui.Row(c).Width(width).AlignItems(ui.Center).Children(func() {
+func headerLabel(d Design, label string, width float32) {
+	ui.Row().Style(style.Width(width), style.Align(style.Center)).Children(func() {
 		if label != "" {
-			d.Text(c, tokens.Overline, label).TextColor(d.P.TextTertiary)
+			d.Text(tokens.Overline, label).Style(style.TextColor(d.P.TextTertiary))
 		}
 	})
 }
 
-func cellText(c *ui.Context, d Design, text string, width float32, color ui.Color) {
-	ui.Row(c).Width(width).PaddingX(tokens.Space4).AlignItems(ui.Center).Children(func() {
-		d.Text(c, tokens.Small, text).TextColor(color).SingleLine()
+func cellText(d Design, text string, width float32, color style.Color) {
+	ui.Row().Style(style.Width(width), style.Padding(0, tokens.Space4, 0, tokens.Space4), style.Align(style.Center)).Children(func() {
+		d.Text(tokens.Small, text).Style(style.TextColor(color), style.SingleLine(true))
 	})
 }
 
-// playFrom plays the list from a row. The rows come from the query, not from
-// the pages loaded so far: a click on row 3 of page 1 must still queue the
-// whole list (the Flutter page's 「播放全部先补齐查询结果」).
 func playFrom(state *model.State, list *model.TrackList, row int) {
 	all := state.AllOf(list)
 	if len(all) == 0 {
@@ -314,7 +414,7 @@ func playFrom(state *model.State, list *model.TrackList, row int) {
 	state.Play(all, row)
 }
 
-func favoriteCell(c *ui.Context, d Design, state *model.State, track library.Track, width float32) {
+func favoriteCell(d Design, state *model.State, track library.Track, width float32) {
 	label := "收藏此曲"
 	icon := IconHeart
 	color := d.P.TextTertiary
@@ -323,16 +423,26 @@ func favoriteCell(c *ui.Context, d Design, state *model.State, track library.Tra
 		icon = IconHeartOn
 		color = d.P.Accent
 	}
-	cell := ui.Box(c).Width(width).Center()
+	cell := ui.Box().Style(style.Width(width), style.Align(style.Center), style.Justify(style.Center))
 	cell.Children(func() {
-		button := ui.Button(c, "").Size(width, 28).Padding(2).Radius(tokens.RadiusXS).
-			Label(label).Tooltip(label).Background(ui.Transparent).Border(0, ui.Transparent)
+		button := ui.Button("").Style(
+			style.Width(width),
+			style.Height(28),
+			style.Padding(2),
+			style.Radius(14),
+			style.Background(style.Transparent),
+			style.BorderWidth(0),
+			style.BorderColor(style.Transparent),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(d.P.Hover)),
+			style.Pressed(style.Scale(0.88)),
+		).Label(label).Tooltip(label)
 		button.Children(func() {
-			ui.Icon(c, icon).FontSize(tokens.IconCompact).TextColor(color)
+			ui.Icon(icon).Style(style.FontSize(tokens.IconCompact), style.TextColor(color))
 		})
-		if button.Clicked() {
+		button.OnClick(func() {
 			state.ToggleFavorite(track)
-		}
+		})
 	})
 }
 
@@ -340,57 +450,51 @@ func rowMenu(m *ui.Menu, state *model.State, track library.Track, opts TableOpti
 	trackMenu(m, state, track, opts.PlaylistID, opts.List, row)
 }
 
-// TrackContextMenu fills the common song menu for every song row. The table
-// supplies playlist-specific actions through rowMenu; the lighter TrackRow
-// uses this shared subset.
+// TrackContextMenu fills the common song menu for every song row.
 func TrackContextMenu(m *ui.Menu, state *model.State, track library.Track) {
 	trackMenu(m, state, track, "", nil, -1)
 }
 
 func trackMenu(m *ui.Menu, state *model.State, track library.Track, playlistID string, list *model.TrackList, row int) {
-	if m.Item("播放").Chosen() {
+	m.Item("播放").OnClick(func() {
 		state.Play([]library.Track{track}, 0)
-	}
+	})
 	label := "收藏"
 	if track.IsFavorite {
 		label = "取消收藏"
 	}
-	if m.Item(label).Chosen() {
+	m.Item(label).OnClick(func() {
 		state.ToggleFavorite(track)
-	}
+	})
 	addToPlaylistItem(m, state, []library.Track{track})
 	if playlistID != "" {
 		m.Separator()
-		if m.Item("移出歌单").Chosen() {
+		m.Item("移出歌单").OnClick(func() {
 			state.RemoveFromPlaylist(row)
-		}
-		up := m.Item("上移").Disabled(row <= 0)
-		if up.Chosen() {
+		})
+		m.Item("上移").Disabled(row <= 0).OnClick(func() {
 			state.MovePlaylistItem(row, row-1)
-		}
-		down := m.Item("下移").Disabled(row >= list.Total()-1)
-		if down.Chosen() {
+		})
+		m.Item("下移").Disabled(row >= list.Total()-1).OnClick(func() {
 			state.MovePlaylistItem(row, row+1)
-		}
+		})
 	}
-	if m.Item("匹配元数据…").Chosen() {
+	m.Item("匹配歌曲与歌词…").OnClick(func() {
 		state.OpenMatch(track)
-	}
+	})
+
 	m.Separator()
-	reveal := m.Item("在访达中显示")
+	reveal := m.Item("显示所在文件夹")
 	if track.FilePath == "" || track.FilePath[0] != '/' {
 		reveal.Disabled(true)
 	}
-	if reveal.Chosen() {
+	reveal.OnClick(func() {
 		if actions := state.Actions(); actions != nil {
 			actions.RevealInFinder(track)
 		}
-	}
+	})
 }
 
-// addToPlaylistItem is the 「添加到播放列表」 submenu, shared by the row menu and
-// the album/stage headers: the playlists come from the library, and choosing
-// one appends the tracks through the app's write path.
 func addToPlaylistItem(m *ui.Menu, state *model.State, tracks []library.Track) {
 	playlists := state.Playlists()
 	if len(playlists) == 0 {
@@ -400,61 +504,79 @@ func addToPlaylistItem(m *ui.Menu, state *model.State, tracks []library.Track) {
 	m.Submenu("添加到播放列表", func(sub *ui.Menu) {
 		for _, playlist := range playlists {
 			playlist := playlist
-			item := sub.Item(playlist.Name)
-			if item.Chosen() {
+			sub.Item(playlist.Name).OnClick(func() {
 				state.AddToPlaylist(playlist.ID, tracks)
-			}
+			})
 		}
 	})
 }
 
 // AddToPlaylistButton is the album/stage 「加入歌单」 control.
-func AddToPlaylistButton(c *ui.Context, d Design, state *model.State, tracks []library.Track) {
-	playlists := state.Playlists()
-	if len(playlists) == 0 {
-		if b := d.Button(c, "加入歌单"); b.Clicked() {
-			state.SetNotice("还没有歌单：先在「歌单」页新建一个，再把曲目加进去")
+func AddToPlaylistButton(d Design, state *model.State, tracks []library.Track) {
+	ui.Dynamic(func() {
+		_ = state.DataVersion()
+		playlists := state.Playlists()
+		if len(playlists) == 0 {
+			d.Button("加入歌单").OnClick(func() {
+				state.SetNotice("还没有歌单：先在「歌单」页新建一个，再把曲目加进去")
+			})
+			return
 		}
-		return
-	}
-	ui.MenuButton(c, "加入歌单", func(m *ui.Menu) {
-		for _, playlist := range playlists {
-			playlist := playlist
-			if m.Item(playlist.Name).Chosen() {
-				state.AddToPlaylist(playlist.ID, tracks)
+		ui.MenuButton("加入歌单", func(m *ui.Menu) {
+			for _, playlist := range playlists {
+				playlist := playlist
+				m.Item(playlist.Name).OnClick(func() {
+					state.AddToPlaylist(playlist.ID, tracks)
+				})
 			}
-		}
-	}).Radius(tokens.RadiusSM).FontSize(12).Height(tokens.ToolbarControl)
+		}).Style(style.Radius(d.Radius(tokens.RadiusSM)), style.FontSize(12), style.Height(tokens.ToolbarControl))
+	})
 }
 
 // TrackRow is the lighter row of the queue, album/artist details and search
 // results: cover, title, subtitle and duration, chosen with a click.
-func TrackRow(c *ui.Context, d Design, s *model.State, track library.Track, current bool, onClick func()) ui.Element {
-	row := ui.Row(c).FillWidth().Height(tokens.TableRowHeight).AlignItems(ui.Center).Gap(tokens.Space10).
-		Padding(tokens.Space8, tokens.Space6).Radius(tokens.RadiusSM)
-	if row.Hovered() {
-		row.Background(tokens.Blend(d.P.Canvas, d.P.Hover))
-	}
+func TrackRow(d Design, s *model.State, track library.Track, current bool, onClick func()) ui.Element {
+	bgAttr := style.Hover(style.Background(d.P.Hover))
 	if current {
-		row.Background(tokens.Blend(d.P.Canvas, d.P.AccentSoft))
+		bgAttr = style.Background(d.P.AccentSoft)
 	}
-	row.OnClick(onClick)
+	row := ui.Row().Style(
+		style.Width(style.Fill),
+		style.Height(tokens.TableRowHeight),
+		style.Align(style.Center),
+		style.Gap(tokens.Space10),
+		style.Padding(tokens.Space8, tokens.Space10),
+		style.Radius(d.Radius(tokens.RadiusSM)),
+		style.Cursor(style.CursorPointer),
+		bgAttr,
+	)
+	if current {
+		row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X + 2, Y: r.Y + (r.H-18)/2, W: 3, H: 18}, d.P.Accent, 1.5)
+		})
+	}
+	if onClick != nil {
+		row.OnClick(onClick)
+	}
 	row.ContextMenu(func(m *ui.Menu) {
 		TrackContextMenu(m, s, track)
 	})
 	row.Children(func() {
-		CoverFor(c, d, s, track.CoverArtPath, tokens.TableCover)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			title := d.Text(c, tokens.Body, track.Title).SingleLine()
+		CoverFor(d, s, track.CoverArtPath, tokens.TableCover)
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			titleColor := d.P.TextPrimary
+			weight := style.Weight(400)
 			if current {
-				title.TextColor(d.P.Accent)
+				titleColor = d.P.Accent
+				weight = 600
 			}
-			d.Text(c, tokens.Small, model.TrackSubtitle(track)).TextColor(d.P.TextSecondary).SingleLine()
+			d.Text(tokens.Body, track.Title).Style(style.SingleLine(true), style.FontWeight(weight), style.TextColor(titleColor))
+			d.Text(tokens.Small, model.TrackSubtitle(track)).Style(style.TextColor(d.P.TextSecondary), style.SingleLine(true))
 		})
 		if current {
-			NowPlayingBars(c, d, s.Player().Snapshot.Playing)
+			NowPlayingBars(d, s.Player().Snapshot.Playing)
 		}
-		d.Text(c, tokens.Num, model.FormatDuration(track.Duration)).TextColor(d.P.TextTertiary)
+		d.Text(tokens.Num, model.FormatDuration(track.Duration)).Style(style.TextColor(d.P.TextTertiary))
 	})
 	return row
 }

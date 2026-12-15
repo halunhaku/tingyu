@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // NetEase is the lyrics and cover fallback (netease_provider.dart). It needs
@@ -90,6 +91,7 @@ func (n *NetEase) Search(ctx context.Context, query SearchQuery, limit int) ([]C
 			Album:    stringValue(album["name"]),
 			CoverURL: normalizeCoverURL(stringValue(album["picUrl"])),
 			SourceID: strconv.FormatInt(int64(id), 10),
+			Duration: time.Duration(numberValue(song["duration"]) * float64(time.Millisecond)),
 		})
 	}
 	return out, nil

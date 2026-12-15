@@ -75,14 +75,14 @@ func TestArrowKeysChooseATrackAndEnterPlaysIt(t *testing.T) {
 	reached := false
 	for i := 0; i < 40 && !reached; i++ {
 		tt.Key(0, ui.KeyTab)
-		tt.KeyDown(ui.KeyDown)
+		tt.KeyPress(0, ui.KeyDown)
 		frame(tt)
 		reached = list.Selected() >= 0
 	}
 	if !reached {
 		t.Fatalf("the track list never took the keyboard focus; texts %q", tt.Texts())
 	}
-	tt.KeyDown(ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
 	frame(tt)
 	if list.Selected() != 1 {
 		t.Fatalf("Down chose row %d, want 1", list.Selected())
@@ -162,19 +162,19 @@ func TestQueuePageRowsTakeTheKeyboard(t *testing.T) {
 	tt := ui.NewTester(m.View, DefaultWidth, DefaultHeight)
 	frame(tt)
 
-	selected := m.State().QueueList().Selected
-	for i := 0; i < 40 && *selected < 0; i++ {
+	selected := m.State().QueueSelectedSignal()
+	for i := 0; i < 40 && selected.Peek() < 0; i++ {
 		tt.Key(0, ui.KeyTab)
-		tt.KeyDown(ui.KeyDown)
+		tt.KeyPress(0, ui.KeyDown)
 		frame(tt)
 	}
-	if *selected < 0 {
+	if selected.Peek() < 0 {
 		t.Fatalf("the queue's next list never took the keyboard focus; texts %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
 	frame(tt)
-	if len(actions.played) != 2 || actions.start != 1+*selected {
-		t.Fatalf("Enter played %d tracks from %d, want both from %d", len(actions.played), actions.start, 1+*selected)
+	if len(actions.played) != 2 || actions.start != 1+selected.Peek() {
+		t.Fatalf("Enter played %d tracks from %d, want both from %d", len(actions.played), actions.start, 1+selected.Peek())
 	}
 }
 
@@ -193,18 +193,18 @@ func TestAlbumDetailRowsTakeTheKeyboard(t *testing.T) {
 	}
 	frame(tt)
 
-	selected := m.State().DetailList().Selected
-	for i := 0; i < 40 && *selected < 0; i++ {
+	selected := m.State().DetailSelectedSignal()
+	for i := 0; i < 40 && selected.Peek() < 0; i++ {
 		tt.Key(0, ui.KeyTab)
-		tt.KeyDown(ui.KeyDown)
+		tt.KeyPress(0, ui.KeyDown)
 		frame(tt)
 	}
-	if *selected < 0 {
+	if selected.Peek() < 0 {
 		t.Fatalf("the album's track list never took the keyboard focus; texts %q", tt.Texts())
 	}
-	tt.KeyDown(ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
 	frame(tt)
-	chosen := *selected
+	chosen := selected.Peek()
 	if chosen < 1 {
 		t.Fatalf("the second Down chose row %d, want 1", chosen)
 	}

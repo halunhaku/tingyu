@@ -150,3 +150,132 @@ func TestEnrichmentRequiresWritableAndID(t *testing.T) {
 		t.Fatal("a read-only connection must refuse the write")
 	}
 }
+
+// targetsByID indexes a target list for member/inspection assertions that do
+// not depend on the stable ordering of EnrichmentTargets.
+func targetsByID(targets []EnrichmentTarget) map[string]EnrichmentTarget {
+	m := make(map[string]EnrichmentTarget, len(targets))
+	for _, target := range targets {
+		m[target.Track.ID] = target
+	}
+	return m
+}
+
+func TestEnrichmentTargetsFlagsQualityOnlyAlbums(t *testing.T) {
+	lib := openWritable(t, newFixture(t, SchemaVersion, []fixtureTrack{
+		{id: "a", title: "房东的猫", artist: "房东的猫", album: "HQ", duration: 200},
+		{id: "b", title: "房东的猫", artist: "房东的猫", album: "flac", duration: 200},
+	}))
+	// Both have real tags and a cover plus lyrics; only the quality-only album
+	// placeholder remains, and it must still be selected for a tag pass.
+	for _, id := range []string{"a", "b"} {
+		if ok, err := lib.ApplyEnrichment(context.Background(), id, EnrichmentFields{
+			CoverArtPath: "cover.jpg", Lyrics: "[00:01.00]词",
+		}); err != nil || !ok {
+			t.Fatalf("seed %s: ok=%v err=%v", id, ok, err)
+		}
+	}
+	targets, err := lib.EnrichmentTargets(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := targetsByID(targets)
+	if len(byID) != 2 {
+		t.Fatalf("targets %v, want exactly a and b", byID)
+	}
+	for _, id := range []string{"a", "b"} {
+		target, ok := byID[id]
+		if !ok {
+			t.Fatalf("target %s missing", id)
+		}
+		if !target.NeedsTags {
+			t.Fatalf("target %s NeedsTags=false, want true for quality-only album %q", id, target.Track.Album)
+		}
+	}
+	if count, err := lib.CountEnrichmentTargets(context.Background()); err != nil || count != 2 {
+		t.Fatalf("count=%d err=%v, want 2", count, err)
+	}
+}
+
+func TestEnrichmentTargetsIncludeZeroDuration(t *testing.T) {
+	lib := openWritable(t, newFixture(t, SchemaVersion, []fixtureTrack{
+		// duration defaults to 0: the only gap left after tags, cover and lyrics
+		// are all filled below.
+		{id: "zero", title: "守月", artist: "张碧晨", album: "守月"},
+	}))
+	if ok, err := lib.ApplyEnrichment(context.Background(), "zero", EnrichmentFields{
+		CoverArtPath: "cover.jpg", Lyrics: "[00:01.00]守月",
+	}); err != nil || !ok {
+		t.Fatalf("seed zero: ok=%v err=%v", ok, err)
+	}
+	targets, err := lib.EnrichmentTargets(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, ok := targetsByID(targets)["zero"]
+	if !ok {
+		t.Fatalf("targets %v, want the zero-duration track selected", targetsByID(targets))
+	}
+	if target.NeedsTags || target.NeedsCover || target.NeedsLyrics {
+		t.Fatalf("zero-duration target flags %+v, want all false (only duration is missing)", target)
+	}
+	if count, err := lib.CountEnrichmentTargets(context.Background()); err != nil || count != 1 {
+		t.Fatalf("count=%d err=%v, want 1", count, err)
+	}
+}
+
+func TestEnrichmentTargetsIncludeMissingAndBlankLyrics(t *testing.T) {
+	lib := openWritable(t, newFixture(t, SchemaVersion, []fixtureTrack{
+		{id: "empty", title: "守月", artist: "张碧晨", album: "守月", duration: 200},
+		{id: "blank", title: "晴天", artist: "周杰伦", album: "叶惠美", duration: 269},
+	}))
+	// A cover is enough to rule out the cover clause; lyrics is what is missing.
+	for _, id := range []string{"empty", "blank"} {
+		if ok, err := lib.ApplyEnrichment(context.Background(), id, EnrichmentFields{CoverArtPath: "cover.jpg"}); err != nil || !ok {
+			t.Fatalf("cover %s: ok=%v err=%v", id, ok, err)
+		}
+	}
+	// "blank" holds whitespace-only lyrics, which still means missing. A raw
+	// write is required because ApplyEnrichment treats whitespace as empty.
+	if _, err := lib.db.Execute(context.Background(), `UPDATE tracks SET lyrics = '   ' WHERE id = 'blank'`); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := lib.EnrichmentTargets(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := targetsByID(targets)
+	for _, id := range []string{"empty", "blank"} {
+		target, ok := byID[id]
+		if !ok {
+			t.Fatalf("target %s missing", id)
+		}
+		if !target.NeedsLyrics || target.NeedsCover {
+			t.Fatalf("target %s flags %+v, want NeedsLyrics=true NeedsCover=false", id, target)
+		}
+	}
+	if count, err := lib.CountEnrichmentTargets(context.Background()); err != nil || count != 2 {
+		t.Fatalf("count=%d err=%v, want 2", count, err)
+	}
+}
+
+func TestEnrichmentTargetsSkipsCompleteTrack(t *testing.T) {
+	lib := openWritable(t, newFixture(t, SchemaVersion, []fixtureTrack{
+		{id: "done", title: "晴天", artist: "周杰伦", album: "叶惠美", duration: 269},
+	}))
+	if ok, err := lib.ApplyEnrichment(context.Background(), "done", EnrichmentFields{
+		CoverArtPath: "cover.jpg", Lyrics: "[00:01.00]晴天",
+	}); err != nil || !ok {
+		t.Fatalf("seed done: ok=%v err=%v", ok, err)
+	}
+	targets, err := lib.EnrichmentTargets(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 0 {
+		t.Fatalf("targets %v, want none for a complete track", targets)
+	}
+	if count, err := lib.CountEnrichmentTargets(context.Background()); err != nil || count != 0 {
+		t.Fatalf("count=%d err=%v, want 0", count, err)
+	}
+}

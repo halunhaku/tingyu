@@ -13,6 +13,7 @@ package main
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -58,7 +59,7 @@ type Palette struct {
 }
 
 // Color resolves a hex or rgba() string.
-func (p Palette) Color(s string) ui.Color { return ui.Hex(s) }
+func (p Palette) Color(s string) style.Color { return style.Hex(s) }
 
 // Motion is one animated relationship of a direction. Response and Damping
 // are the SwiftUI-style parameters the document quotes; Steps maps them to

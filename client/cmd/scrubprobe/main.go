@@ -270,10 +270,10 @@ func main() {
 		y := rect.Y + rect.H/2
 		startX := rect.X + rect.W*0.1
 		endX := rect.X + rect.W*0.7
-		tester.Press(startX, y)
+		tester.Press(ui.Point{X: startX, Y: y}, 0)
 		for step := 1; step <= *steps; step++ {
 			x := startX + (endX-startX)*float32(step)/float32(*steps)
-			tester.Move(x, y)
+			tester.MoveTo(ui.Point{X: x, Y: y})
 			apply()
 			tester.Frame()
 			// A human drag runs at frame rate; pace the steps so mpv's
@@ -284,7 +284,7 @@ func main() {
 		if actions.seeks != 0 {
 			fail("the drag seeked before release (%d seeks)", actions.seeks)
 		}
-		tester.Release(endX, y)
+		tester.Release(ui.Point{X: endX, Y: y})
 		apply()
 		tester.Frame()
 		if actions.seeks != 1 {

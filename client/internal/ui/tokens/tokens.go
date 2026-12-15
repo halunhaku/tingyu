@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -76,8 +77,8 @@ const (
 	// StageContentGap is the gap between the stage's cover column and its
 	// lyrics column (§4.3).
 	StageContentGap float32 = 72
-	// CoverShelf is the "最近添加" cover card (§4.3).
-	CoverShelf float32 = 104
+	// CoverShelf is the minimum expanded "最近添加" cover size (§4.3).
+	CoverShelf float32 = 126
 	// ToolbarControl is the height of every control in a page's toolbar (§10-8).
 	ToolbarControl float32 = 32
 	// SidebarItem is the sidebar's row height (§10-1: 44 → 34).
@@ -140,9 +141,9 @@ const StageAtmosphere float32 = 0.5
 
 // Mix blends a toward b by t (0..1) in sRGB — the same arithmetic the design
 // stills used, so a colour token and a page can agree on "half strength".
-func Mix(a, b ui.Color, t float32) ui.Color {
+func Mix(a, b style.Color, t float32) style.Color {
 	m := func(x, y uint8) uint8 { return uint8(float32(x)*(1-t) + float32(y)*t) }
-	return ui.RGBA(m(a.R, b.R), m(a.G, b.G), m(a.B, b.B), float32(a.A)/255)
+	return style.RGBA(m(a.R, b.R), m(a.G, b.G), m(a.B, b.B), float32(a.A)/255)
 }
 
 // Motion durations (DESIGN.md §7.1 and §4.5).
@@ -167,124 +168,124 @@ var Easing = ui.CubicBezier(0.2, 0, 0, 1)
 type Palette struct {
 	Dark bool
 
-	Canvas        ui.Color
-	Surface       ui.Color
-	SurfaceSunken ui.Color
-	SurfaceRaised ui.Color
-	Overlay       ui.Color
-	Hover         ui.Color // translucent, for rows and cards
-	Pressed       ui.Color
-	Selected      ui.Color
-	Border        ui.Color
-	BorderStrong  ui.Color
+	Canvas        style.Color
+	Surface       style.Color
+	SurfaceSunken style.Color
+	SurfaceRaised style.Color
+	Overlay       style.Color
+	Hover         style.Color // translucent, for rows and cards
+	Pressed       style.Color
+	Selected      style.Color
+	Border        style.Color
+	BorderStrong  style.Color
 
-	TextPrimary   ui.Color
-	TextSecondary ui.Color
-	TextTertiary  ui.Color
-	TextDisabled  ui.Color
+	TextPrimary   style.Color
+	TextSecondary style.Color
+	TextTertiary  style.Color
+	TextDisabled  style.Color
 
-	Accent        ui.Color
-	AccentHover   ui.Color
-	AccentPressed ui.Color
-	AccentSoft    ui.Color
-	OnAccent      ui.Color
+	Accent        style.Color
+	AccentHover   style.Color
+	AccentPressed style.Color
+	AccentSoft    style.Color
+	OnAccent      style.Color
 
-	Success ui.Color
-	Warning ui.Color
-	Danger  ui.Color
-	Focus   ui.Color
-	Scrim   ui.Color
+	Success style.Color
+	Warning style.Color
+	Danger  style.Color
+	Focus   style.Color
+	Scrim   style.Color
 
 	// GlassTint and GlassAlpha are the sidebar/transport glass (§4.2).
-	GlassTint  ui.Color
+	GlassTint  style.Color
 	GlassAlpha float32
 	ScrimAlpha float32
 
-	SkeletonBase      ui.Color
-	SkeletonHighlight ui.Color
-	CoverPlaceholder  ui.Color
+	SkeletonBase      style.Color
+	SkeletonHighlight style.Color
+	CoverPlaceholder  style.Color
 
 	// Opaque hover/pressed faces for the built-in theme, which composites
 	// nothing (the palette's hover is ink over an unknown base).
-	SurfaceHoverSolid   ui.Color
-	SurfacePressedSolid ui.Color
-	Scrollbar           ui.Color
+	SurfaceHoverSolid   style.Color
+	SurfacePressedSolid style.Color
+	Scrollbar           style.Color
 }
 
 // Light is the A palette's light brightness.
 var Light = Palette{
 	Dark:                false,
-	Canvas:              ui.Hex("#F4F4F1"),
-	Surface:             ui.Hex("#FCFCFA"),
-	SurfaceSunken:       ui.Hex("#ECECE7"),
-	SurfaceRaised:       ui.Hex("#FFFFFF"),
-	Overlay:             ui.Hex("#FFFFFF"),
-	Hover:               ui.RGBA(20, 20, 22, 0.05),
-	Pressed:             ui.RGBA(20, 20, 22, 0.08),
-	Selected:            ui.RGBA(176, 27, 46, 0.12),
-	Border:              ui.Hex("#E1E1DA"),
-	BorderStrong:        ui.Hex("#CFCFC6"),
-	TextPrimary:         ui.Hex("#17171A"),
-	TextSecondary:       ui.Hex("#5E5E63"),
-	TextTertiary:        ui.Hex("#6A6A71"),
-	TextDisabled:        ui.Hex("#A9A9AE"),
-	Accent:              ui.Hex("#B01B2E"),
-	AccentHover:         ui.Hex("#C0182B"),
-	AccentPressed:       ui.Hex("#A81226"),
-	AccentSoft:          ui.RGBA(176, 27, 46, 0.12),
-	OnAccent:            ui.Hex("#FFFFFF"),
-	Success:             ui.Hex("#1F6B45"),
-	Warning:             ui.Hex("#8A5209"),
-	Danger:              ui.Hex("#A8201A"),
-	Focus:               ui.Hex("#B01B2E"),
-	Scrim:               ui.RGBA(0, 0, 0, 0.38),
-	GlassTint:           ui.Hex("#FCFCFA"),
+	Canvas:              style.Hex("#F4F4F1"),
+	Surface:             style.Hex("#FCFCFA"),
+	SurfaceSunken:       style.Hex("#ECECE7"),
+	SurfaceRaised:       style.Hex("#FFFFFF"),
+	Overlay:             style.Hex("#FFFFFF"),
+	Hover:               style.RGBA(20, 20, 22, 0.05),
+	Pressed:             style.RGBA(20, 20, 22, 0.08),
+	Selected:            style.RGBA(176, 27, 46, 0.12),
+	Border:              style.Hex("#E1E1DA"),
+	BorderStrong:        style.Hex("#CFCFC6"),
+	TextPrimary:         style.Hex("#17171A"),
+	TextSecondary:       style.Hex("#5E5E63"),
+	TextTertiary:        style.Hex("#62626A"),
+	TextDisabled:        style.Hex("#A9A9AE"),
+	Accent:              style.Hex("#B01B2E"),
+	AccentHover:         style.Hex("#C0182B"),
+	AccentPressed:       style.Hex("#A81226"),
+	AccentSoft:          style.RGBA(176, 27, 46, 0.12),
+	OnAccent:            style.Hex("#FFFFFF"),
+	Success:             style.Hex("#1F6B45"),
+	Warning:             style.Hex("#8A5209"),
+	Danger:              style.Hex("#A8201A"),
+	Focus:               style.Hex("#B01B2E"),
+	Scrim:               style.RGBA(0, 0, 0, 0.38),
+	GlassTint:           style.Hex("#FCFCFA"),
 	GlassAlpha:          0.72,
 	ScrimAlpha:          0.38,
-	SkeletonBase:        ui.Hex("#E6E6E0"),
-	SkeletonHighlight:   ui.Hex("#F6F6F2"),
-	CoverPlaceholder:    ui.Hex("#E7E7E1"),
-	SurfaceHoverSolid:   ui.Hex("#E9E9E4"),
-	SurfacePressedSolid: ui.Hex("#E1E1DA"),
-	Scrollbar:           ui.RGBA(0, 0, 0, 0.32),
+	SkeletonBase:        style.Hex("#E6E6E0"),
+	SkeletonHighlight:   style.Hex("#F6F6F2"),
+	CoverPlaceholder:    style.Hex("#E7E7E1"),
+	SurfaceHoverSolid:   style.Hex("#E9E9E4"),
+	SurfacePressedSolid: style.Hex("#E1E1DA"),
+	Scrollbar:           style.RGBA(0, 0, 0, 0.32),
 }
 
 // Dark is the A palette's dark brightness.
 var Dark = Palette{
 	Dark:                true,
-	Canvas:              ui.Hex("#0E0E10"),
-	Surface:             ui.Hex("#161618"),
-	SurfaceSunken:       ui.Hex("#101012"),
-	SurfaceRaised:       ui.Hex("#1C1C20"),
-	Overlay:             ui.Hex("#1C1C20"),
-	Hover:               ui.RGBA(255, 255, 255, 0.07),
-	Pressed:             ui.RGBA(255, 255, 255, 0.10),
-	Selected:            ui.RGBA(242, 109, 126, 0.15),
-	Border:              ui.Hex("#2B2B31"),
-	BorderStrong:        ui.Hex("#3B3B43"),
-	TextPrimary:         ui.Hex("#F3F3F5"),
-	TextSecondary:       ui.Hex("#A0A0A8"),
-	TextTertiary:        ui.Hex("#7C7C85"),
-	TextDisabled:        ui.Hex("#5A5A62"),
-	Accent:              ui.Hex("#F26D7E"),
-	AccentHover:         ui.Hex("#FF8A97"),
-	AccentPressed:       ui.Hex("#E8455A"),
-	AccentSoft:          ui.RGBA(242, 109, 126, 0.15),
-	OnAccent:            ui.Hex("#0E0E10"),
-	Success:             ui.Hex("#5BD98F"),
-	Warning:             ui.Hex("#E3A85B"),
-	Danger:              ui.Hex("#FF7066"),
-	Focus:               ui.Hex("#F26D7E"),
-	Scrim:               ui.RGBA(0, 0, 0, 0.56),
-	GlassTint:           ui.Hex("#161618"),
+	Canvas:              style.Hex("#0E0E10"),
+	Surface:             style.Hex("#161618"),
+	SurfaceSunken:       style.Hex("#101012"),
+	SurfaceRaised:       style.Hex("#1C1C20"),
+	Overlay:             style.Hex("#1C1C20"),
+	Hover:               style.RGBA(255, 255, 255, 0.07),
+	Pressed:             style.RGBA(255, 255, 255, 0.10),
+	Selected:            style.RGBA(242, 109, 126, 0.15),
+	Border:              style.Hex("#2B2B31"),
+	BorderStrong:        style.Hex("#3B3B43"),
+	TextPrimary:         style.Hex("#F3F3F5"),
+	TextSecondary:       style.Hex("#A0A0A8"),
+	TextTertiary:        style.Hex("#92929C"),
+	TextDisabled:        style.Hex("#5A5A62"),
+	Accent:              style.Hex("#F26D7E"),
+	AccentHover:         style.Hex("#FF8A97"),
+	AccentPressed:       style.Hex("#E8455A"),
+	AccentSoft:          style.RGBA(242, 109, 126, 0.15),
+	OnAccent:            style.Hex("#0E0E10"),
+	Success:             style.Hex("#5BD98F"),
+	Warning:             style.Hex("#E3A85B"),
+	Danger:              style.Hex("#FF7066"),
+	Focus:               style.Hex("#F26D7E"),
+	Scrim:               style.RGBA(0, 0, 0, 0.56),
+	GlassTint:           style.Hex("#161618"),
 	GlassAlpha:          0.56,
 	ScrimAlpha:          0.56,
-	SkeletonBase:        ui.Hex("#1E1E22"),
-	SkeletonHighlight:   ui.Hex("#2A2A30"),
-	CoverPlaceholder:    ui.Hex("#22222A"),
-	SurfaceHoverSolid:   ui.Hex("#232326"),
-	SurfacePressedSolid: ui.Hex("#2C2C30"),
-	Scrollbar:           ui.RGBA(255, 255, 255, 0.35),
+	SkeletonBase:        style.Hex("#1E1E22"),
+	SkeletonHighlight:   style.Hex("#2A2A30"),
+	CoverPlaceholder:    style.Hex("#22222A"),
+	SurfaceHoverSolid:   style.Hex("#232326"),
+	SurfacePressedSolid: style.Hex("#2C2C30"),
+	Scrollbar:           style.RGBA(255, 255, 255, 0.35),
 }
 
 // For returns the palette of a brightness.
@@ -297,12 +298,14 @@ func For(dark bool) Palette {
 
 // Blend mixes a translucent token over a base, for elements that must paint an
 // opaque face (the built-in theme cannot composite an alpha face).
-func Blend(base, over ui.Color) ui.Color { return over.Over(base) }
+func Blend(base, over style.Color) style.Color { return over.Over(base) }
 
 // Apply writes the palette into a copy of a MyGo theme. base is the theme of
 // the current frame, which already follows the system (radius, font size and
 // platform metrics), so the tokens only override what the design decides.
-func (p Palette) Apply(base *ui.Theme, compact bool) *ui.Theme {
+// corners is the desktop's corner preference, which the built-in controls
+// follow the same way the hand-drawn elements do.
+func (p Palette) Apply(base *ui.Theme, compact bool, corners Corners) *ui.Theme {
 	t := *base
 	t.Dark = p.Dark
 	t.Background = p.Canvas
@@ -325,7 +328,7 @@ func (p Palette) Apply(base *ui.Theme, compact bool) *ui.Theme {
 	t.Focus = p.Focus
 	t.Scrollbar = p.Scrollbar
 	t.ScrollbarWidth = 8
-	t.Radius = RadiusSM
+	t.Radius = corners.Radius(RadiusSM)
 	t.Spacing = 4
 	if compact {
 		t.Spacing = 3
@@ -386,24 +389,30 @@ func RoleSpec(role Role) (size float32, weight int, height, track float32, numer
 
 // Text builds styled text of a role. The caller chooses the color by meaning:
 // text roles carry no color, exactly as TyType does.
-func Text(c *ui.Context, role Role, s string) ui.Element {
+func Text(role Role, s string) ui.Element {
 	spec := roles[role]
-	e := ui.Text(c, s).FontSize(spec.size).FontWeight(spec.weight).LineHeight(spec.height)
+	attrs := []style.Attr{
+		style.FontSize(spec.size),
+		style.FontWeight(style.Weight(spec.weight)),
+		style.LineHeight(spec.height),
+	}
 	if spec.track != 0 {
-		e.LetterSpacing(spec.track)
+		attrs = append(attrs, style.LetterSpacing(spec.track))
 	}
 	if spec.numeric {
 		// §10-6: durations and counts are tabular, so a changing time does not
 		// shift the row.
-		e.FontFeatures("tnum")
+		attrs = append(attrs, style.FontFeatures("tnum"))
 	}
-	return e
+	return ui.Text(s).Style(attrs...)
 }
 
 // Textf is Text with a format string.
-func Textf(c *ui.Context, role Role, format string, args ...any) ui.Element {
-	return Text(c, role, fmt.Sprintf(format, args...))
+func Textf(role Role, format string, args ...any) ui.Element {
+	return Text(role, fmt.Sprintf(format, args...))
 }
 
 // Tabular marks any other text as tabular figures (§10-6).
-func Tabular(e ui.Element) ui.Element { return e.FontFeatures("tnum") }
+func Tabular(e ui.Element) ui.Element {
+	return e.Style(style.FontFeatures("tnum"))
+}

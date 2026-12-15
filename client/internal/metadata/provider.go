@@ -18,11 +18,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/halunhaku/tingyu/client/internal/titleparse"
 )
 
 // Placeholders the library schema uses for unknown metadata (merge.go).
@@ -50,15 +54,14 @@ type Candidate struct {
 	Duration time.Duration
 }
 
-// MatchesTitle is the old client's loose rule: either title contains the
-// other. "夜曲" matches "夜曲 (Live)" and vice versa.
+// MatchesTitle is the old client's loose rule — either title contains the
+// other, so "夜曲" matches "夜曲 (Live)" — but judged on the normalized forms:
+// HTML entities decoded, punctuation and case ignored, a "(feat. ...)" credit
+// and a purely Latin parenthetical subtitle dropped. It answers "could these be
+// the same song"; ScoreCandidate answers "which of them is the recording".
 func (c Candidate) MatchesTitle(other string) bool {
-	candidate := strings.ToLower(strings.TrimSpace(c.Title))
-	target := strings.ToLower(strings.TrimSpace(other))
-	if candidate == "" || target == "" {
-		return false
-	}
-	return strings.Contains(candidate, target) || strings.Contains(target, candidate)
+	_, ok := titleCandidateScore(other, c.Title)
+	return ok
 }
 
 // SearchQuery is what the user (or the library) is looking for.
@@ -152,6 +155,18 @@ const DefaultUserAgent = "Tingyu/1.0 (https://github.com/halunhaku/tingyu)"
 // silently: the caller decides whether the failure is worth reporting, and the
 // error carries whether it was a network failure.
 func (h *HTTP) getJSON(ctx context.Context, provider, endpoint string, params url.Values, headers map[string]string) (map[string]any, error) {
+	value, err := h.getJSONValue(ctx, provider, endpoint, params, headers)
+	if err != nil {
+		return nil, err
+	}
+	body, ok := value.(map[string]any)
+	if !ok {
+		return nil, &UpstreamError{Provider: provider, URL: endpoint, Err: errors.New("expected JSON object")}
+	}
+	return body, nil
+}
+
+func (h *HTTP) getJSONValue(ctx context.Context, provider, endpoint string, params url.Values, headers map[string]string) (any, error) {
 	target := endpoint
 	if len(params) > 0 {
 		target += "?" + params.Encode()
@@ -183,7 +198,7 @@ func (h *HTTP) getJSON(ctx context.Context, provider, endpoint string, params ur
 	// Upstream content types are unreliable (QQ sends application/x-javascript,
 	// Netease text/plain, iTunes text/javascript), so the body is parsed rather
 	// than trusted.
-	var decoded map[string]any
+	var decoded any
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, &UpstreamError{Provider: provider, URL: endpoint, Err: fmt.Errorf("not JSON: %w", err)}
 	}
@@ -213,7 +228,10 @@ func isPlaceholderAlbum(album string) bool {
 	case "", UnknownAlbum, WebDAVAlbum, QuarkAlbum:
 		return true
 	}
-	return false
+	// "Album" values that are only an audio quality tag (HQ, SQ, FLAC,
+	// Hi-Res, 无损, 320k ...) say nothing about the release, so the enricher
+	// must treat them as missing and fetch a real album.
+	return titleparse.IsNoiseAlbum(album)
 }
 
 // IsPlaceholderArtist reports an artist the library could not read.
@@ -223,8 +241,175 @@ func IsPlaceholderArtist(artist string) bool {
 }
 
 // IsPlaceholderAlbum reports an album the library could not read, including the
-// two source placeholders.
+// two source placeholders and the audio quality tags the library's own parser
+// can leave behind ("HQ", "FLAC", "无损" ...).
 func IsPlaceholderAlbum(album string) bool { return isPlaceholderAlbum(album) }
+
+// The weights ScoreCandidate adds up. A title that cannot be the same song is
+// rejected outright (scoreTitleMissing); everything else is a sum, so a "Live"
+// recording that also matches artist and duration still loses to the studio one.
+const (
+	scoreTitleExact     = 100
+	scoreTitleCleaned   = 85
+	scoreTitleContained = 45
+	scoreTitleMissing   = -1
+
+	scoreArtistExact    = 60
+	scoreArtistContains = 45
+	scoreArtistMiss     = -40
+
+	scoreDurationClose = 40
+	scoreDurationNear  = 20
+	scoreDurationFar   = -30
+
+	scoreVersionPenalty = -50
+)
+
+// versionMarkers are the words that name a different recording of the same
+// song: a concert take, an accompaniment, a cover, a remix, a ringtone.
+var versionMarkers = []string{
+	"live", "现场", "演唱会", "伴奏", "instrumental", "karaoke", "ktv",
+	"翻唱", "cover", "dj", "remix", "铃声", "纯音乐",
+}
+
+// parentheticalPattern matches one bracketed group: "(x)", "（x）", "[x]", "【x】".
+var parentheticalPattern = regexp.MustCompile(`[（(\[【][^）)\]】]*[）)\]】]`)
+
+var repeatedSpace = regexp.MustCompile(`\s+`)
+
+// ScoreCandidate ranks one search hit against what is wanted. A negative score
+// means the hit is not the requested recording at all; every other score is a
+// sum of the title, artist, duration and version evidence.
+//
+// The version term is the one that keeps a studio recording: when the wanted
+// title names no version, a hit whose title or album says Live, 伴奏, karaoke,
+// 翻唱, remix ... is penalised, so the original wins by default.
+func ScoreCandidate(query SearchQuery, hit Candidate, expectedDuration time.Duration) int {
+	title, ok := titleCandidateScore(query.Title, hit.Title)
+	if !ok {
+		return scoreTitleMissing
+	}
+	score := title + artistCandidateScore(query.Artist, hit.Artist) + durationCandidateScore(expectedDuration, hit.Duration)
+	if !hasVersionMarker(query.Title) && (hasVersionMarker(hit.Title) || hasVersionMarker(hit.Album)) {
+		score += scoreVersionPenalty
+	}
+	return score
+}
+
+// pickBestCandidate returns the best acceptable hit of a multi-candidate
+// search, or nil when none of them is the requested recording. Taking hits[0]
+// is what let a Live version hijack the studio original.
+func pickBestCandidate(query SearchQuery, hits []Candidate, expectedDuration time.Duration) *Candidate {
+	best := 0
+	var chosen *Candidate
+	for i := range hits {
+		score := ScoreCandidate(query, hits[i], expectedDuration)
+		if score > best {
+			best, chosen = score, &hits[i]
+		}
+	}
+	return chosen
+}
+
+// titleCandidateScore judges a hit title against the wanted one: equality on
+// the normalized form, equality after the release suffixes are dropped, or a
+// loose containment. It reports false when the two cannot be the same song.
+func titleCandidateScore(queryTitle, hitTitle string) (int, bool) {
+	wanted := lyricIdentity(html.UnescapeString(queryTitle))
+	found := lyricIdentity(html.UnescapeString(hitTitle))
+	if wanted == "" || found == "" {
+		return 0, false
+	}
+	if wanted == found {
+		return scoreTitleExact, true
+	}
+	strippedWanted := lyricIdentity(stripReleaseSuffix(queryTitle))
+	strippedFound := lyricIdentity(stripReleaseSuffix(hitTitle))
+	if strippedWanted != "" && strippedWanted == strippedFound {
+		return scoreTitleCleaned, true
+	}
+	if strings.Contains(found, wanted) || strings.Contains(wanted, found) {
+		return scoreTitleContained, true
+	}
+	if strippedWanted != "" && strippedFound != "" &&
+		(strings.Contains(strippedFound, strippedWanted) || strings.Contains(strippedWanted, strippedFound)) {
+		return scoreTitleContained, true
+	}
+	return 0, false
+}
+
+// artistCandidateScore rewards the artist the library asked for. A multi-artist
+// credit such as "周杰伦 / 梁心颐" still counts as a match; a different singer
+// costs, but not enough to reject a hit whose title is unmistakable.
+func artistCandidateScore(queryArtist, hitArtist string) int {
+	if IsPlaceholderArtist(queryArtist) || strings.TrimSpace(hitArtist) == "" {
+		return 0
+	}
+	if lyricIdentity(queryArtist) == lyricIdentity(hitArtist) {
+		return scoreArtistExact
+	}
+	if lyricArtistMatch(queryArtist, hitArtist) {
+		return scoreArtistContains
+	}
+	return scoreArtistMiss
+}
+
+// durationCandidateScore keeps a same-length recording and rejects a clearly
+// different one (an edit, a medley, the wrong song).
+func durationCandidateScore(expected, hit time.Duration) int {
+	if expected <= 0 || hit <= 0 {
+		return 0
+	}
+	delta := expected - hit
+	if delta < 0 {
+		delta = -delta
+	}
+	switch {
+	case delta <= 3*time.Second:
+		return scoreDurationClose
+	case delta <= 8*time.Second:
+		return scoreDurationNear
+	case delta > 20*time.Second:
+		return scoreDurationFar
+	}
+	return 0
+}
+
+// hasVersionMarker reports whether a title or album names a version of a song
+// rather than the song itself.
+func hasVersionMarker(value string) bool {
+	lower := strings.ToLower(value)
+	for _, marker := range versionMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanSearchTitle is the title to send upstream: HTML entities decoded, the
+// feature credit and a purely Latin parenthetical subtitle dropped. Version
+// words stay, because they identify the recording the row wants.
+func cleanSearchTitle(value string) string { return stripReleaseSuffix(value) }
+
+// stripReleaseSuffix removes the parts of a title that name the release rather
+// than the song: a "(feat. ...)" credit, and a bracketed subtitle written
+// without Chinese ("树人的梦境 (The tree's dreamscape)"). A bracket carrying a
+// version word such as "(Live)" is kept, because that is another recording.
+func stripReleaseSuffix(value string) string {
+	out := stripFeatureCredit(html.UnescapeString(value))
+	out = parentheticalPattern.ReplaceAllStringFunc(out, func(match string) string {
+		if hasVersionMarker(match) {
+			return match
+		}
+		inner := strings.Trim(match, "（）()[]【】")
+		if hasCJK(inner) {
+			return match
+		}
+		return " "
+	})
+	return strings.TrimSpace(repeatedSpace.ReplaceAllString(out, " "))
+}
 
 // mapValue reads a nested object, tolerating the "wrong" type upstreams send.
 func mapValue(value any) map[string]any {

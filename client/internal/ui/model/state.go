@@ -12,11 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/halunhaku/tingyu/client/internal/library"
 	"github.com/halunhaku/tingyu/client/internal/metadata"
 	"github.com/halunhaku/tingyu/client/internal/player"
+	"github.com/halunhaku/tingyu/client/internal/ui/tokens"
 )
 
 // Page constants for the session state machine.
@@ -81,18 +80,23 @@ type Live interface {
 	RowRevision(id string) uint64
 }
 
-// Settings are the three appearance preferences of settings.json. The keys and
-// values are exactly the Flutter client's (data/settings_store.dart), so the
-// two clients share one file.
+// Settings are the appearance preferences of settings.json. The keys and
+// values are the Flutter client's (data/settings_store.dart) so the two clients
+// share one file; FollowDesktop is this client's own key, and a file without it
+// reads as the default, on.
 type Settings struct {
 	ThemeMode string // system / light / dark
 	Density   string // comfortable / compact
 	CoverTint bool
+	// FollowDesktop takes the accent, the brightness and the corners from the
+	// desktop (Omarchy + Hyprland on Linux). Off returns to the design's own
+	// palette and radii, which is the look every other platform has.
+	FollowDesktop bool
 }
 
 // DefaultSettings is AppPreferences.defaults.
 func DefaultSettings() Settings {
-	return Settings{ThemeMode: "system", Density: "comfortable", CoverTint: true}
+	return Settings{ThemeMode: "system", Density: "comfortable", CoverTint: true, FollowDesktop: true}
 }
 
 // Dark resolves the theme mode against the system's appearance.
@@ -157,7 +161,7 @@ type StageState struct {
 	Panel int // 0 lyrics, 1 queue
 }
 
-// State is everything a frame reads. The app mutates it on the UI thread (via
+// State is everything the views read. The app mutates it on the UI thread (via
 // Window.Update); background workers never touch it.
 type State struct {
 	actions         Actions
@@ -196,6 +200,11 @@ type State struct {
 	settingsPath string
 	settingsErr  string
 
+	// desktop is what the desktop environment reports about its own look
+	// (tokens.Desktop): the Omarchy theme in effect and Hyprland's corner
+	// radius. The app reads it before the first frame and polls it after.
+	desktop tokens.Desktop
+
 	library    TrackList
 	favorites  TrackList
 	recent     TrackList
@@ -230,16 +239,13 @@ type State struct {
 	countsAt    time.Time
 	playlistsAt time.Time
 
-	albumsList  ui.GridState
-	artistsList ui.ListState
-	queueList   ui.ListState
-	lyricsList  ui.ListState
-	detailList  ui.ListState
 	// queueSelected and detailSelected are the keyboard's chosen row in the
 	// queue and in album/artist details (same pattern as TrackList.selected):
 	// the lists only take the focus when they bind a selection.
 	queueSelected  int
 	detailSelected int
+
+	sig stateSignals
 
 	lyrics    lyricsCache
 	covers    CoverCache
@@ -248,12 +254,16 @@ type State struct {
 
 	// M5: the enrichment panel, the AI fallback settings and the match dialog
 	// (see enrichment.go).
-	enrichment EnrichmentView
-	match      MatchState
-	ai         metadata.AISettings
-	aiError    string
-	lyricsMode int
-	logf       func(format string, args ...any)
+	enrichment     EnrichmentView
+	match          MatchState
+	ai             metadata.AISettings
+	aiError        string
+	aiTest         AITestState
+	aiBatch        AIBatchState
+	lyricSearch    LyricSearchState
+	lyricOverrides map[string]string
+	lyricsMode     int
+	logf           func(format string, args ...any)
 }
 
 // New builds the state from the library's read side.
@@ -281,16 +291,22 @@ func New(backend Backend, live Live, dbPath string, loadErr error) *State {
 			list.SetRowRevision(live.RowRevision)
 		}
 	}
-	s.library.bind()
-	s.favorites.bind()
-	s.recent.bind()
-	s.search.songs.bind()
 	s.library.selected = -1
 	s.favorites.selected = -1
 	s.recent.selected = -1
 	s.queueSelected = -1
 	s.detailSelected = -1
 	s.palette.Selected = 0
+	s.initSignals()
+	for _, list := range s.lists() {
+		list.SetWake(s.WakeTick)
+	}
+	s.albumList.SetOnChange(s.BumpData)
+	s.favAlbums.SetOnChange(s.BumpData)
+	s.artistList.SetOnChange(s.BumpData)
+	s.search.albums.SetOnChange(s.BumpData)
+	s.search.artists.SetOnChange(s.BumpData)
+	s.search.SetOnChange(s.BumpData)
 	return s
 }
 
@@ -332,6 +348,9 @@ func (s *State) ConfigureDataDir(dataDir string, writable bool) {
 	if err != nil {
 		s.settingsErr = err.Error()
 	}
+	s.initSignals()
+	s.sig.settings.Set(s.settings)
+	s.BumpData()
 }
 
 // SetCoversDir is where content-addressed cover files live.
@@ -342,7 +361,10 @@ func (s *State) SetCoversDir(dir string) {
 }
 
 // SetSources replaces the source list.
-func (s *State) SetSources(sources []library.Source) { s.sources = sources }
+func (s *State) SetSources(sources []library.Source) {
+	s.sources = sources
+	s.BumpData()
+}
 
 // Settled reports that every list holds the rows its current query asks for and
 // no page is in flight. The window's acceptance harness waits on it; the UI
@@ -371,10 +393,13 @@ func (s *State) Settled() bool {
 	return true
 }
 
-// Invalidate forces the next frame to re-read the library even if the
+// Invalidate forces the next tick to re-read the library even if the
 // revision looks unchanged (the app uses it after a write it performed
 // itself).
-func (s *State) Invalidate() { s.stale = true }
+func (s *State) Invalidate() {
+	s.stale = true
+	s.BumpData()
+}
 
 // Revision is the library revision the lists are keyed by.
 func (s *State) Revision() uint64 { return s.revision }
@@ -389,6 +414,14 @@ func (s *State) Sources() []library.Source { return s.sources }
 
 // SetPlayer applies a playback update.
 func (s *State) SetPlayer(update player.Update) {
+	if update.Track != nil {
+		if text, ok := s.lyricOverrides[update.Track.ID]; ok {
+			track := *update.Track
+			track.Lyrics = text
+			update.Track = &track
+		}
+	}
+	prevFailure := s.failure
 	s.player = update
 	if update.Failure != nil {
 		s.failure = update.Failure.Message
@@ -400,6 +433,10 @@ func (s *State) SetPlayer(update player.Update) {
 	// Every engine snapshot carries volume; zero is a valid mute value.
 	s.SetVolume(update.Snapshot.Volume)
 	s.queueIdx = update.Index
+	s.BumpPlayer()
+	if s.failure != prevFailure {
+		s.BumpData()
+	}
 }
 
 // SetQueue records the queue the player was given (the UI cannot ask the
@@ -407,6 +444,7 @@ func (s *State) SetPlayer(update player.Update) {
 func (s *State) SetQueue(queue []library.Track, index int) {
 	s.queue = append(s.queue[:0], queue...)
 	s.queueIdx = index
+	s.BumpPlayer()
 }
 
 // Queue returns the queue shown in the queue panel.
@@ -416,7 +454,10 @@ func (s *State) Queue() []library.Track { return s.queue }
 func (s *State) QueueIndex() int { return s.queueIdx }
 
 // SetScan updates the scan panel.
-func (s *State) SetScan(scan ScanState) { s.scan = scan }
+func (s *State) SetScan(scan ScanState) {
+	s.scan = scan
+	s.BumpData()
+}
 
 // Scan returns the scan state.
 func (s *State) Scan() ScanState { return s.scan }
@@ -438,13 +479,19 @@ func (s *State) pageError() string {
 }
 
 // SetStatus sets the line beside a page title.
-func (s *State) SetStatus(status string) { s.status = status }
+func (s *State) SetStatus(status string) {
+	s.status = status
+	s.BumpData()
+}
 
 // Status returns that line.
 func (s *State) Status() string { return s.status }
 
 // SetError sets the error line.
-func (s *State) SetError(message string) { s.failure = message }
+func (s *State) SetError(message string) {
+	s.failure = message
+	s.BumpData()
+}
 
 // Error returns the error line.
 func (s *State) Error() string { return s.failure }
@@ -471,13 +518,19 @@ func (s *State) Player() player.Update { return s.player }
 func (s *State) Volume() float64 { return s.volume }
 
 // SetVolume records a new volume locally.
-func (s *State) SetVolume(v float64) { s.volume = v }
+func (s *State) SetVolume(v float64) {
+	s.volume = v
+	s.BumpPlayer()
+}
 
 // Repeat returns the repeat mode.
 func (s *State) Repeat() player.RepeatMode { return s.repeat }
 
 // SetRepeat records a repeat mode.
-func (s *State) SetRepeat(mode player.RepeatMode) { s.repeat = mode }
+func (s *State) SetRepeat(mode player.RepeatMode) {
+	s.repeat = mode
+	s.BumpPlayer()
+}
 
 // Shuffle reports whether the play queue is shuffled.
 func (s *State) Shuffle() bool { return s.shuffle }
@@ -486,13 +539,48 @@ func (s *State) Shuffle() bool { return s.shuffle }
 func (s *State) ToggleShuffle() {
 	if a := s.actions; a != nil {
 		s.shuffle = a.SetShuffle(!s.shuffle)
+		s.BumpPlayer()
 		return
 	}
 	s.shuffle = !s.shuffle
+	s.BumpPlayer()
 }
 
 // Settings returns the appearance preferences.
 func (s *State) Settings() Settings { return s.settings }
+
+// SetDesktop records what the desktop environment reports about its own look:
+// the Omarchy theme in effect and Hyprland's corner radius. The app reads it
+// before the first frame and updates it when the desktop changes.
+func (s *State) SetDesktop(d tokens.Desktop) {
+	s.desktop = d
+	s.initSignals()
+	s.sig.desktop.Set(d)
+}
+
+// Desktop returns the desktop's appearance (the zero value when it could not
+// be read, which keeps the design's accent and corners).
+func (s *State) Desktop() tokens.Desktop { return s.desktop }
+
+// Appearance is what the frame draws with: the desktop's reading while
+// 跟随桌面主题 is on, and the zero value (the design's own accent and corners)
+// once the user turns it off.
+func (s *State) Appearance() tokens.Desktop {
+	if !s.settings.FollowDesktop {
+		return tokens.Desktop{}
+	}
+	return s.desktop
+}
+
+// SystemDark is the brightness that stands for "the system": Omarchy's own
+// mode when the desktop reports one, and the window's theme otherwise. The
+// settings still overrule it when the user picks 浅色 or 深色.
+func (s *State) SystemDark(windowDark bool) bool {
+	if d := s.Appearance(); d.Theme != "" && d.Mode != "" {
+		return d.Dark()
+	}
+	return windowDark
+}
 
 // SettingsErr is a settings load/save problem.
 func (s *State) SettingsErr() string { return s.settingsErr }
@@ -501,6 +589,9 @@ func (s *State) SettingsErr() string { return s.settingsErr }
 // read-only build, with a notice instead of a silent lie.
 func (s *State) SetSettings(next Settings) {
 	s.settings = next
+	s.initSignals()
+	s.sig.settings.Set(next)
+	defer s.BumpData()
 	if s.settingsPath == "" {
 		return
 	}
@@ -527,16 +618,27 @@ func (s *State) Now() time.Time { return s.now }
 // GROUP BY over the whole table on every track start is not.
 const refreshInterval = time.Second
 
-// Tick runs the per-frame state machine: the library revision, the paged
-// lists, the debounced search and the palette. The shell calls it once at the
-// top of every frame.
+// Tick runs the state machine: the library revision, the paged
+// lists, the debounced search and the palette.
 func (s *State) Tick(now time.Time) {
 	s.now = now
 	s.refresh()
+
+	prevAlb, prevFav, prevArt := s.albumList.built, s.favAlbums.built, s.artistList.built
+	prevSAlb, prevSArt := s.search.albums.built, s.search.artists.built
+	prevSearchQ, prevSearchRev := s.search.results.Query, s.search.results.Revision
+	var prevDetAlb string
+	if s.artistDetail != nil {
+		prevDetAlb = s.artistDetail.Albums.built
+	}
+	prevFail := s.failure
+
+	// Tick search before the paged lists so a debounced query configures and
+	// kicks off its scope lists on the same tick.
+	s.search.Tick(now, s.backend, s.revision)
 	for _, list := range s.lists() {
 		list.Tick(s.backend, s.revision, s.epoch)
 	}
-
 	s.albumList.Tick(s.backend, s.revision, s.epoch)
 	// The search page's scope lists are paged lists too, ticked here rather
 	// than inside the debounce so their pages arrive while the user reads.
@@ -547,11 +649,17 @@ func (s *State) Tick(now time.Time) {
 	if s.artistDetail != nil {
 		s.artistDetail.Albums.Tick(s.backend, s.revision, s.epoch)
 	}
-	s.search.Tick(now, s.backend, s.revision)
 	s.palette.Tick(now, s)
 	if message := s.pageError(); message != "" && s.failure == "" {
 		// A page request that failed is not an empty list: say so.
 		s.failure = message
+	}
+	detChanged := s.artistDetail != nil && s.artistDetail.Albums.built != prevDetAlb
+	if s.albumList.built != prevAlb || s.favAlbums.built != prevFav || s.artistList.built != prevArt ||
+		s.search.albums.built != prevSAlb || s.search.artists.built != prevSArt ||
+		s.search.results.Query != prevSearchQ || s.search.results.Revision != prevSearchRev ||
+		detChanged || s.failure != prevFail {
+		s.BumpData()
 	}
 }
 
@@ -611,6 +719,7 @@ func (s *State) reloadSummaries() {
 		s.sources = sources
 	}
 	s.reloadDetails()
+	s.BumpData()
 }
 
 // reloadDetails re-reads the open album or artist detail.
@@ -670,12 +779,14 @@ func (s *State) OpenPage(page string) {
 	case PageLibrary, PageFavorites, PageAlbums, PageArtists, PagePlaylists:
 		s.search.Focus = false
 	}
+	s.syncPage()
 }
 
 // Back returns to the page before, or the library.
 func (s *State) Back() {
 	if len(s.back) == 0 {
 		s.page = PageLibrary
+		s.syncPage()
 		return
 	}
 	last := s.back[len(s.back)-1]
@@ -693,6 +804,7 @@ func (s *State) Back() {
 		s.stage.Open = false
 	}
 	s.page = last
+	s.syncPage()
 }
 
 // CanBack reports whether Back goes anywhere but the library.
@@ -727,6 +839,7 @@ func (s *State) albumTracks(album Album) ([]library.Track, error) {
 func (s *State) OpenArtist(artist Artist) {
 	detail := &ArtistDetail{Artist: artist}
 	detail.Albums.Configure(library.AlbumQuery{Artist: artist.Name})
+	detail.Albums.SetOnChange(s.BumpData)
 	s.artistDetail = detail
 	s.artistExpanded = false
 	s.detailSelected = -1
@@ -761,6 +874,7 @@ func (s *State) ToggleArtistExpanded() {
 	if s.artistDetail != nil {
 		s.loadArtistDetail(s.artistDetail.Artist.Name, s.artistExpanded)
 	}
+	s.BumpData()
 }
 
 // AlbumDetail returns the album detail shown, if any.
@@ -777,12 +891,14 @@ func (s *State) OpenStage() {
 	s.page = PageStage
 	s.stage.Open = true
 	s.stage.Panel = 0
+	s.syncPage()
 }
 
 // CloseStage leaves the now-playing page.
 func (s *State) CloseStage() {
 	if s.page != PageStage {
 		s.stage.Open = false
+		s.BumpData()
 		return
 	}
 	s.page = PageLibrary
@@ -791,25 +907,35 @@ func (s *State) CloseStage() {
 		s.back = s.back[:len(s.back)-1]
 	}
 	s.stage.Open = false
+	s.syncPage()
 }
 
 // Stage returns the stage state.
 func (s *State) Stage() StageState { return s.stage }
 
 // SetStagePanel selects the stage side panel (0 lyrics, 1 queue).
-func (s *State) SetStagePanel(panel int) { s.stage.Panel = panel }
+func (s *State) SetStagePanel(panel int) {
+	s.stage.Panel = panel
+	s.BumpData()
+}
 
 // SettingsSection is the selected settings group.
 func (s *State) SettingsSection() int { return s.settingsSection }
 
 // SetSettingsSection selects a settings group.
-func (s *State) SetSettingsSection(section int) { s.settingsSection = section }
+func (s *State) SetSettingsSection(section int) {
+	s.settingsSection = section
+	s.BumpData()
+}
 
 // OnboardingDone reports whether the user left onboarding.
 func (s *State) OnboardingDone() bool { return s.onboardingDone }
 
 // FinishOnboarding dismisses onboarding for this process.
-func (s *State) FinishOnboarding() { s.onboardingDone = true }
+func (s *State) FinishOnboarding() {
+	s.onboardingDone = true
+	s.BumpData()
+}
 
 // ShouldOnboard is the Flutter trigger: sources and tracks are both empty.
 func (s *State) ShouldOnboard() bool {
@@ -820,10 +946,16 @@ func (s *State) ShouldOnboard() bool {
 func (s *State) Notice() string { return s.notice }
 
 // DismissNotice clears the notice.
-func (s *State) DismissNotice() { s.notice = "" }
+func (s *State) DismissNotice() {
+	s.notice = ""
+	s.BumpData()
+}
 
 // SetNotice shows an informational notice.
-func (s *State) SetNotice(message string) { s.notice = message }
+func (s *State) SetNotice(message string) {
+	s.notice = message
+	s.BumpData()
+}
 
 // Transient returns a place for view-only state that must survive frames
 // (element handles, scroll positions) without becoming app state.
@@ -836,27 +968,6 @@ func (s *State) SetTransient(key string, value any) any {
 	}
 	s.transient[key] = value
 	return value
-}
-
-// AlbumsList returns the albums grid state.
-func (s *State) AlbumsList() *ui.GridState { return &s.albumsList }
-
-// ArtistsList returns the artists list state.
-func (s *State) ArtistsList() *ui.ListState { return &s.artistsList }
-
-// QueueList returns the queue's list state, chosen row bound.
-func (s *State) QueueList() *ui.ListState {
-	s.queueList.Selected = &s.queueSelected
-	return &s.queueList
-}
-
-// LyricsList returns the lyrics list state.
-func (s *State) LyricsList() *ui.ListState { return &s.lyricsList }
-
-// DetailList returns the detail page's table state, chosen row bound.
-func (s *State) DetailList() *ui.ListState {
-	s.detailList.Selected = &s.detailSelected
-	return &s.detailList
 }
 
 // AllOf returns every row of a list's query, beyond the pages loaded so far:
@@ -921,6 +1032,7 @@ func (s *State) OpenPlaylist(playlist library.Playlist) {
 	if s.live != nil {
 		detail.Tracks.SetRowRevision(s.live.RowRevision)
 	}
+	detail.Tracks.SetWake(s.WakeTick)
 	s.playlistDetail = detail
 	s.OpenPage(PagePlaylistDetail)
 }
@@ -943,11 +1055,13 @@ func (s *State) PlaylistEditID() (string, bool) {
 // BeginCreatePlaylist opens the name field for a new playlist.
 func (s *State) BeginCreatePlaylist() {
 	s.playlistEdit = &playlistEdit{Title: "新建歌单", Value: ""}
+	s.BumpData()
 }
 
 // BeginRenamePlaylist opens the name field with the current name.
 func (s *State) BeginRenamePlaylist(playlist library.Playlist) {
 	s.playlistEdit = &playlistEdit{PlaylistID: playlist.ID, Title: "重命名歌单", Value: playlist.Name}
+	s.BumpData()
 }
 
 // PlaylistEditTitle is the heading of the name field.
@@ -973,6 +1087,7 @@ func (s *State) CommitPlaylistEdit() {
 		return
 	}
 	s.playlistEdit = nil
+	s.BumpData()
 	name := strings.TrimSpace(edit.Value)
 	if name == "" {
 		return
@@ -987,7 +1102,10 @@ func (s *State) CommitPlaylistEdit() {
 }
 
 // CancelPlaylistEdit closes the name field without writing.
-func (s *State) CancelPlaylistEdit() { s.playlistEdit = nil }
+func (s *State) CancelPlaylistEdit() {
+	s.playlistEdit = nil
+	s.BumpData()
+}
 
 // DeletePlaylist removes a playlist (its items go with it, never its tracks).
 func (s *State) DeletePlaylist(playlist library.Playlist) {

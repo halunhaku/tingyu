@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/halunhaku/tingyu/client/internal/ui/tokens"
 )
@@ -32,16 +33,18 @@ func main() {
 		}
 		entries = append(entries, entry{strings.TrimSuffix(filepath.Base(path), ".svg"), ui.MustParseSVG(data)})
 	}
-	view := func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
+	view := func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			for _, p := range []tokens.Palette{tokens.Light, tokens.Dark} {
-				ui.Column(c).Width(440).FillHeight().Padding(20).Gap(4).Background(p.Canvas).Children(func() {
-					ui.Text(c, "声屿 · 16 / 24 / 32 px").FontSize(18).TextColor(p.TextPrimary)
+				ui.Column().Style(s.Width(440), s.Height(s.Fill), s.Padding(20), s.Gap(4), s.Background(p.Canvas)).Children(func() {
+					ui.Text("声屿 · 16 / 24 / 32 px").Style(s.FontSize(18), s.TextColor(p.TextPrimary))
 					for _, e := range entries {
-						ui.Row(c).Height(40).AlignItems(ui.Center).Gap(28).Children(func() {
-							ui.Text(c, e.name).Width(150).FontSize(13).TextColor(p.TextSecondary)
+						ui.Row().Style(s.Height(40), s.Align(s.Center), s.Gap(28)).Children(func() {
+							ui.Text(e.name).Style(s.Width(150), s.FontSize(13), s.TextColor(p.TextSecondary))
 							for _, size := range []float32{16, 24, 32} {
-								ui.Box(c).Size(36, 36).Center().Children(func() { ui.Icon(c, e.icon).FontSize(size).TextColor(p.TextPrimary) })
+								ui.Box().Style(s.Width(36), s.Height(36), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+									ui.Icon(e.icon).Style(s.FontSize(size), s.TextColor(p.TextPrimary))
+								})
 							}
 						})
 					}

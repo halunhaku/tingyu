@@ -1,5 +1,3 @@
-//go:build darwin
-
 package app
 
 // M3 source assembly: add/relogin a remote source, sync it with visible
@@ -434,7 +432,12 @@ func (a *application) showQR(values model.SourceFormValues, content string) bool
 		return false
 	}
 	bitmap := ui.NewBitmap(decoded)
-	a.quarkFormUpdate(values, func(f *model.SourceForm) { f.QR = bitmap; f.QRPhase = "请用手机夸克 App 扫码" })
+	a.quarkFormUpdate(values, func(f *model.SourceForm) {
+		f.Busy = false
+		f.Message = ""
+		f.QR = bitmap
+		f.QRPhase = "请用手机夸克 App 扫码"
+	})
 	return true
 }
 

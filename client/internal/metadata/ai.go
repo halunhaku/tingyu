@@ -149,9 +149,9 @@ func NewAIClient(settings AISettings, client *http.Client) *AIClient {
 // ours, the fields are the same so results stay comparable.
 const aiSystemPrompt = `你是一位资深音乐元数据专家。用户会给出一组含噪声的音频文件名。
 请识别每首歌的真实信息：
-1. title：官方歌名，去掉 Live、伴奏、前导序号与扩展名；
+1. title：官方歌名，去掉前导序号与扩展名，但保留 Live、现场、伴奏、Remix 等版本信息；
 2. artist：主要歌手，华语歌曲使用常见简体中文；
-3. album：正式录音室专辑或官方原声带，无法确定时留空。
+3. album：与该版本相符的专辑，无法确定时留空，不要猜测。
 
 只输出合法 JSON 数组，不要 Markdown 代码块之外的任何解释：
 [{"id":"1","title":"园游会","artist":"周杰伦","album":"七里香"}]`

@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +105,9 @@ type Source struct {
 }
 
 // DataDir returns the directory holding library.sqlite: TINGYU_DATA_DIR
-// when set, otherwise ~/Library/Application Support/com.halunhaku.tingyu.
+// when set, otherwise the platform's per-user application data directory
+// (see userDataDir: ~/Library/Application Support/com.halunhaku.tingyu on
+// macOS, %AppData%\com.halunhaku.tingyu on Windows).
 // The default is the real library the client owns since M7; TINGYU_DATA_DIR
 // is the override development and acceptance runs use to work on a copy
 // (plan §8.1 rule 2).
@@ -112,11 +115,7 @@ func DataDir() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("TINGYU_DATA_DIR")); dir != "" {
 		return expandHome(dir)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("library: home directory: %w", err)
-	}
-	return filepath.Join(home, "Library", "Application Support", bundleID), nil
+	return userDataDir()
 }
 
 // Path returns the library file inside dataDir.
@@ -142,7 +141,7 @@ func CoversDir(dataDir string) string {
 }
 
 func expandHome(path string) (string, error) {
-	if path == "~" || strings.HasPrefix(path, "~/") {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~\\") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("library: home directory: %w", err)
@@ -471,12 +470,19 @@ func (l *Library) SourceByFolder(ctx context.Context, folder string) (Source, bo
 	return Source{}, false, nil
 }
 
-// sameFolder compares two absolute paths leniently: trailing slashes and
-// "/private" prefixes are noise (NSOpenPanel returns either form).
+// sameFolder compares two absolute paths leniently: trailing slashes,
+// a macOS "/private" prefix (NSOpenPanel returns either form),
+// case, and a Windows \\?\ prefix are noise.
 func sameFolder(a, b string) bool {
 	clean := func(p string) string {
 		p = filepath.Clean(strings.TrimSpace(p))
-		p = strings.TrimPrefix(p, "/private")
+		if runtime.GOOS == "darwin" {
+			p = strings.TrimPrefix(p, "/private")
+		}
+		if runtime.GOOS == "windows" {
+			p = strings.TrimPrefix(p, `\\?\`)
+			p = strings.ToLower(p)
+		}
 		return p
 	}
 	return a != "" && clean(a) == clean(b)

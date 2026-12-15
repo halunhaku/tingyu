@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/mpv"
@@ -150,7 +151,7 @@ func TestTheTableStillFitsTheMinimumWindow(t *testing.T) {
 			t.Errorf("the design width lacks the %q column; texts %q", label, tt.Texts())
 		}
 	}
-	tt.SetSize(MinimumWidth, MinimumHeight)
+	tt.Resize(MinimumWidth, MinimumHeight)
 	frame(tt)
 	if !tt.HasText("曲名") || !tt.HasText("时长") {
 		t.Errorf("the minimum window lost 曲名 or 时长; texts %q", tt.Texts())
@@ -193,8 +194,8 @@ func TestTokensAreTheDesignScale(t *testing.T) {
 			tokens.SidebarWidth, tokens.TransportHeight, tokens.TableRowHeight,
 			tokens.TableHeaderHeight, tokens.TableCover, tokens.PagePadding)
 	}
-	if tokens.Light.Canvas != ui.Hex("#F4F4F1") || tokens.Dark.Canvas != ui.Hex("#0E0E10") ||
-		tokens.Light.Accent != ui.Hex("#B01B2E") || tokens.Dark.Accent != ui.Hex("#F26D7E") {
+	if tokens.Light.Canvas != s.Hex("#F4F4F1") || tokens.Dark.Canvas != s.Hex("#0E0E10") ||
+		tokens.Light.Accent != s.Hex("#B01B2E") || tokens.Dark.Accent != s.Hex("#F26D7E") {
 		t.Fatalf("the A palette moved: light %v/%v dark %v/%v",
 			tokens.Light.Canvas, tokens.Light.Accent, tokens.Dark.Canvas, tokens.Dark.Accent)
 	}

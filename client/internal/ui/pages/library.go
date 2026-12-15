@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
@@ -13,83 +14,122 @@ import (
 )
 
 // Library is the song library (§4.3): the page header, the "最近添加" shelf of
-// six albums, the track table and the honest footer. The development footnote
-// the M4 page carried (the database path and the SQL sentence) is gone
-// (§10-7).
-func Library(c *ui.Context, d components.Design, s *model.State) {
+// recent albums, the track table and the honest footer.
+func Library(d components.Design, s *model.State) {
+	c := ui.Current()
 	list := s.Library()
-	total := list.Total()
+	sizeReader := c.Size()
+	query := list.Query()
+
 	actions := func() {
-		// The toolbar's own filter goes when the window is narrow: the sidebar's
-		// search and ⌘F still reach the search page, and the row of controls is
-		// what has to fit at the 900 wide minimum.
-		if width, _ := c.Size(); width >= 1000 {
-			query := list.Query()
-			d.SearchBoxWidth(c, &query, "搜索曲库", "搜索曲库", 200, false,
+		ui.Show(func() bool { return sizeReader.Get().Width >= 1000 }, func() {
+			d.SearchBoxSynced(&query, list.Version, "搜索曲库", "筛选当前列表", 200, false,
 				func() { list.SetQuery(query) }, nil, nil)
-		}
-		SortMenu(c, d, list)
-		if s.HasMultipleSources() {
-			SourceMenu(c, d, s, list)
-		}
-		if b := d.PrimaryButton(c, "播放全部"); b.Clicked() {
-			PlayAll(s, s.AllOf(list))
-		}
-		AddDirectoryButton(c, d, s)
-	}
-	Page(c, d, s, "曲库", librarySummary(s, total), nil, actions, func() {
-		ScanPanel(c, d, s.Scan())
-		if s.LoadErr() != nil {
-			components.ErrorState(c, d, "无法打开曲库", s.LoadErr().Error(), s.DBPath())
-			return
-		}
-		if list.Total() == 0 {
-			if query := list.Query(); query != "" {
-				components.Empty(c, d, components.IconSearch, "没有匹配「"+query+"」的曲目",
-					"换个关键词，或清除筛选回到整个曲库。", func() {
-						d.PrimaryButton(c, "清除筛选").OnClick(func() { list.SetQuery("") })
-					})
-				return
-			}
-			if s.SourceFilter() != "" {
-				components.Empty(c, d, components.IconSearch, "这个来源没有曲目",
-					"换一个来源，或在来源页同步这个目录。", func() {
-						d.Button(c, "显示全部来源").OnClick(func() { list.SetSource("") })
-					})
-			} else {
-				components.Empty(c, d, components.IconMusic, "曲库是空的",
-					"点「添加目录…」选一个音乐文件夹，扫描后会出现在这里。", func() {
-						AddDirectoryButton(c, d, s)
-					})
-			}
-			return
-		}
-		if list.Loaded() == 0 && list.Loading() {
-			// The first page is on its way: the skeleton stands in for the rows
-			// (§4.4), six of them, so the page keeps its shape.
-			components.Skeleton(c, d, 6, d.RowHeight())
-			return
-		}
-		components.TrackTable(c, d, components.TableOptions{
-			State:      s,
-			List:       list,
-			ShowSource: s.HasMultipleSources(),
-			Lead: func() {
-				RecentShelf(c, d, s)
-				ui.Box(c).Height(tokens.Space20)
-			},
 		})
-		components.Pager(c, d, list, "按"+list.Sort().String()+"排序")
-	})
+		SortMenu(d, list)
+		ui.Show(func() bool {
+			_ = s.DataVersion()
+			return s.HasMultipleSources()
+		}, func() {
+			SourceMenu(d, s, list)
+		})
+		d.PrimaryButton("播放全部").OnClick(func() {
+			PlayAll(s, s.AllOf(list))
+		})
+		AddDirectoryButton(d, s)
+	}
+
+	PageDynamic(d, s,
+		func() string { return "曲库" },
+		func() string {
+			_ = s.DataVersion()
+			_ = list.Version()
+			return librarySummary(s, list.Total())
+		},
+		nil,
+		actions,
+		func() {
+			ui.Dynamic(func() {
+				_ = s.DataVersion()
+				ScanPanel(d, s.Scan())
+			})
+			stateKind := ui.NewMemo(func() string {
+				_ = s.DataVersion()
+				_ = list.Version()
+				if s.LoadErr() != nil {
+					return "error"
+				}
+				if list.Total() == 0 {
+					if q := list.Query(); q != "" {
+						return "empty-query:" + q
+					}
+					if sf := s.SourceFilter(); sf != "" {
+						return "empty-source:" + sf
+					}
+					return "empty"
+				}
+				if list.Loaded() == 0 && list.Loading() {
+					return "loading"
+				}
+				return "table"
+			})
+			ui.Dynamic(func() {
+				_ = stateKind.Get()
+				if s.LoadErr() != nil {
+					components.ErrorState(d, "无法打开曲库", s.LoadErr().Error(), s.DBPath())
+					return
+				}
+				if list.Total() == 0 {
+					if q := list.Query(); q != "" {
+						components.Empty(d, components.IconSearch, "没有匹配「"+q+"」的曲目",
+							"换个关键词，或清除筛选回到整个曲库。", func() {
+								d.PrimaryButton("清除筛选").OnClick(func() {
+									query = ""
+									list.SetQuery("")
+								})
+							})
+						return
+					}
+					if s.SourceFilter() != "" {
+						components.Empty(d, components.IconSearch, "这个来源没有曲目",
+							"换一个来源，或在来源页同步这个目录。", func() {
+								d.Button("显示全部来源").OnClick(func() { list.SetSource("") })
+							})
+					} else {
+						components.Empty(d, components.IconMusic, "曲库是空的",
+							"点「添加目录…」选一个音乐文件夹，扫描后会出现在这里。", func() {
+								AddDirectoryButton(d, s)
+							})
+					}
+					return
+				}
+				if list.Loaded() == 0 && list.Loading() {
+					components.Skeleton(d, 6, d.RowHeight())
+					return
+				}
+				components.TrackTable(d, components.TableOptions{
+					State:      s,
+					List:       list,
+					ShowSource: s.HasMultipleSources(),
+					Lead: func() {
+						RecentShelf(d, s)
+					},
+				})
+				ui.Dynamic(func() {
+					_ = list.Version()
+					components.Pager(d, list, "按"+list.Sort().String()+"排序")
+				})
+			})
+		},
+	)
 }
 
-// librarySummary is the header's second line (§4.3): tracks · source · albums.
 func librarySummary(s *model.State, total int) string {
 	if total <= 0 {
 		return ""
 	}
 	line := model.FormatCount(total, "首")
-	if name := s.SourceName(s.SourceFilter()); name != "" {
+	if name := s.SourceName(s.SourceFilter()); s.SourceFilter() != "" && name != "" {
 		line += " · " + name
 	}
 	if albums := s.Counts().Albums; albums > 0 {
@@ -98,69 +138,110 @@ func librarySummary(s *model.State, total int) string {
 	return line
 }
 
-// shelfRows is how many of the newest rows the shelf reads to find its six
-// albums: three pages, which is what the library's own paging asks for.
 const shelfRows = 3 * model.PageSize
 
-// RecentShelf is the six-cover "最近添加" shelf (§4.3): the albums added last,
-// one cover each, newest first, ties broken by title (the library writes one
-// date_added per sync, so the tie-break is the usual case — §13-6).
-func RecentShelf(c *ui.Context, d components.Design, s *model.State) {
-	albums := recentAlbums(s, shelfCount(c, d))
-	if len(albums) == 0 {
-		return
-	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		d.Text(c, tokens.H3, "最近添加").TextColor(d.P.TextPrimary)
-		ui.Spacer(c)
-		link := d.Text(c, tokens.Label, "查看全部").TextColor(d.P.TextTertiary)
-		link.Cursor(ui.CursorPointer).OnClick(func() { s.OpenPage(model.PageAlbums) })
-	})
-	ui.Box(c).Height(tokens.Space12)
-	ui.Row(c).FillWidth().Gap(tokens.Space20).Children(func() {
-		for _, album := range albums {
-			album := album
-			card := ui.Column(c).Width(tokens.CoverShelf).Gap(tokens.Space8).Focusable()
-			card.OnClick(func() { s.OpenAlbum(album) })
-			card.Children(func() {
-				cover := components.Cover(c, d, s, album.Cover, tokens.CoverShelf, tokens.RadiusMD)
-				// Hover lifts the shadow, never the cover (§4.4).
-				if card.Hovered() {
-					cover.Shadow(0, 10, 24, -6, ui.RGBA(20, 20, 20, 56))
-				} else {
-					cover.Shadow(0, 6, 16, -4, ui.RGBA(20, 20, 20, 44))
-				}
-				d.Text(c, tokens.Caption, album.Name).TextColor(d.P.TextPrimary).SingleLine()
-				ui.Text(c, album.Artist).FontSize(11).LineHeight(1.3).TextColor(d.P.TextTertiary).SingleLine()
-			})
+// RecentShelf is the responsive "最近添加" shelf (§4.3).
+func RecentShelf(d components.Design, s *model.State) {
+	c := ui.Current()
+	sizeReader := c.Size()
+	ui.Dynamic(func() {
+		recent := s.Recent()
+		_ = recent.Version()
+		if !recent.Done() && !recent.Loading() && recent.Loaded() < shelfRows && recent.Total() > recent.Loaded() {
+			c.After(0, func() { recent.RequestRowsUpTo(shelfRows) })
 		}
+		size := sizeReader.Get()
+		compact := size.Height < 710
+		avail := size.Width - d.SidebarWidth() - 2*d.PagePadding()
+		gap := tokens.Space20
+		target := tokens.CoverShelf
+		if compact {
+			gap, target = tokens.Space12, 184
+		}
+		count := max(1, int((avail+gap)/(target+gap)))
+		cardWidth := min(target+40, (avail+gap)/float32(count)-gap)
+		albums := recentAlbums(s, count)
+		if len(albums) == 0 {
+			return
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			d.Text(tokens.H3, "最近添加").Style(style.TextColor(d.P.TextPrimary))
+			ui.Spacer()
+			d.Text(tokens.Caption, "全部专辑 ›").Focusable().Style(
+				style.TextColor(d.P.TextSecondary),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.TextColor(d.P.Accent)),
+			).OnClick(func() { s.OpenPage(model.PageAlbums) })
+		})
+		ui.Box().Style(style.Height(tokens.Space12))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(gap)).Children(func() {
+			for _, album := range albums {
+				album := album
+				if compact {
+					ui.Row().Style(style.Width(cardWidth), style.Align(style.Center), style.Gap(tokens.Space8),
+						style.Radius(d.Radius(tokens.RadiusSM)), style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(d.P.Hover))).Group().Focusable().OnClick(func() { s.OpenAlbum(album) }).Children(func() {
+						shelfCover(d, s, album, 44)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							d.Text(tokens.Caption, album.Name).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))
+							d.Text(tokens.Label, album.Artist).Style(style.TextColor(d.P.TextSecondary), style.SingleLine(true))
+						})
+					})
+					continue
+				}
+				card := ui.Column().Style(
+					style.Width(cardWidth),
+					style.Gap(tokens.Space6),
+					style.Cursor(style.CursorPointer),
+					style.Pressed(style.Scale(0.98)),
+				).Group().Focusable()
+				card.OnClick(func() { s.OpenAlbum(album) })
+				card.Children(func() {
+					shelfCover(d, s, album, cardWidth)
+					d.Text(tokens.Caption, album.Name).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))
+					ui.Text(album.Artist).Style(style.FontSize(12), style.LineHeight(1.3), style.TextColor(d.P.TextSecondary), style.SingleLine(true))
+				})
+			}
+		})
+		ui.Box().Style(style.Height(tokens.Space16))
 	})
 }
 
-// shelfCount is how many 104 DIP covers fit beside the sidebar at this window
-// width: six at the design's 1200, five at the 900 minimum.
-func shelfCount(c *ui.Context, d components.Design) int {
-	width, _ := c.Size()
-	avail := width - d.SidebarWidth() - 2*d.PagePadding()
-	const gap = tokens.Space20
-	count := int((avail + gap) / (tokens.CoverShelf + gap))
-	if count < 1 {
-		return 1
-	}
-	if count > 6 {
-		return 6
-	}
-	return count
+func shelfCover(d components.Design, s *model.State, album model.Album, size float32) {
+	ui.Box().Style(style.NoShrink(true), style.Width(size), style.Height(size)).Children(func() {
+		components.Cover(d, s, album.Cover, size, d.Radius(tokens.RadiusMD)).Style(
+			d.CoverShadow(),
+			style.GroupHover(d.CoverHoverShadow()),
+		)
+		badge := ui.Box().Style(
+			style.Position(style.Absolute),
+			style.Right(8),
+			style.Bottom(8),
+			style.Width(28),
+			style.Height(28),
+			style.Radius(14),
+			ui.GradientFill(ui.LinearGradient{
+				From:  d.P.AccentHover,
+				To:    d.P.AccentPressed,
+				Angle: 145,
+			}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -2, Color: style.RGBA(0, 0, 0, 0.35)}),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Opacity(0),
+			style.GroupHover(style.Opacity(1)),
+		)
+		badge.OnClick(func() {
+			PlayAll(s, s.AlbumTracks(album))
+		})
+		badge.Children(func() {
+			ui.Icon(components.IconPlay).Style(style.FontSize(13), style.TextColor(d.P.OnAccent))
+		})
+	})
 }
 
-// recentAlbums picks distinct albums from the newest-added page of the library:
-// date_added descending, titles ascending when the dates agree (§4.3, §13-6).
 func recentAlbums(s *model.State, want int) []model.Album {
 	list := s.Recent()
-	// Three pages of the newest rows are enough for six albums; asking every
-	// frame is a no-op once they are loaded (the request is the list's, so the
-	// shelf never holds a query of its own).
-	list.RequestRowsUpTo(shelfRows)
 	rows := slices.Clone(list.Items())
 	slices.SortStableFunc(rows, func(a, b library.Track) int {
 		if c := b.DateAdded.Compare(a.DateAdded); c != 0 {
@@ -194,49 +275,64 @@ func recentAlbums(s *model.State, want int) []model.Album {
 
 // Favorites is the favourites page, reusing the library table for songs and a
 // cover grid for the albums those songs belong to.
-func Favorites(c *ui.Context, d components.Design, s *model.State) {
+func Favorites(d components.Design, s *model.State) {
 	list := s.Favorites()
-	view := s.FavoriteView()
-	actions := func() {
-		section := view
-		seg := ui.Segmented(c, &section, "歌曲", "专辑").Radius(tokens.RadiusSM).FontSize(13)
-		if seg.Changed() {
-			s.SetFavoriteView(section)
+	viewSig := ui.NewSignal(s.FavoriteView())
+	ui.Watch(s.DataVersion, func(_, _ uint64) {
+		if v := s.FavoriteView(); v != viewSig.Peek() {
+			viewSig.Set(v)
 		}
-		if view == 0 {
-			SortMenu(c, d, list)
-		}
-		if view == 0 {
-			if b := d.PrimaryButton(c, "播放全部"); b.Clicked() {
-				PlayAll(s, s.AllOf(list))
-			}
-		}
-	}
-	Page(c, d, s, "收藏", favoritesSummary(s), nil, actions, func() {
-		if s.LoadErr() != nil {
-			components.ErrorState(c, d, "无法打开曲库", s.LoadErr().Error(), s.DBPath())
-			return
-		}
-		if view == 1 {
-			albums := s.FavoriteAlbums()
-			if albums.Total() == 0 {
-				components.Empty(c, d, components.IconHeart, "还没有收藏的专辑",
-					"收藏的单曲会自动归入它所在的专辑。", nil)
-				return
-			}
-			AlbumGrid(c, d, s, albums)
-			return
-		}
-		if list.Total() == 0 {
-			components.Empty(c, d, components.IconHeart, "还没有收藏的歌曲",
-				"点击曲目右侧的 ♥ 即可收藏，写入 tracks.is_favorite 并立即生效。", func() {
-					d.PrimaryButton(c, "去曲库").OnClick(func() { s.OpenPage(model.PageLibrary) })
-				})
-			return
-		}
-		components.TrackTable(c, d, components.TableOptions{State: s, List: list})
-		components.Pager(c, d, list, "")
 	})
+	actions := func() {
+		ui.Segmented(viewSig, "歌曲", "专辑").OnChange(func() {
+			s.SetFavoriteView(viewSig.Peek())
+		}).Style(style.Radius(d.Radius(tokens.RadiusSM)), style.FontSize(13))
+		ui.Show(func() bool { return viewSig.Get() == 0 }, func() {
+			SortMenu(d, list)
+			d.PrimaryButton("播放全部").OnClick(func() {
+				PlayAll(s, s.AllOf(list))
+			})
+		})
+	}
+	PageDynamic(d, s,
+		func() string { return "收藏" },
+		func() string {
+			_ = s.DataVersion()
+			return favoritesSummary(s)
+		},
+		nil,
+		actions,
+		func() {
+			ui.Dynamic(func() {
+				_ = s.DataVersion()
+				_ = list.Version()
+				view := viewSig.Get()
+				if s.LoadErr() != nil {
+					components.ErrorState(d, "无法打开曲库", s.LoadErr().Error(), s.DBPath())
+					return
+				}
+				if view == 1 {
+					albums := s.FavoriteAlbums()
+					if albums.Total() == 0 {
+						components.Empty(d, components.IconHeart, "还没有收藏的专辑",
+							"收藏的单曲会自动归入它所在的专辑。", nil)
+						return
+					}
+					AlbumGrid(d, s, albums)
+					return
+				}
+				if list.Total() == 0 {
+					components.Empty(d, components.IconHeart, "还没有收藏的歌曲",
+						"点击曲目右侧的 ♥ 即可收藏，写入 tracks.is_favorite 并立即生效。", func() {
+							d.PrimaryButton("去曲库").OnClick(func() { s.OpenPage(model.PageLibrary) })
+						})
+					return
+				}
+				components.TrackTable(d, components.TableOptions{State: s, List: list})
+				components.Pager(d, list, "")
+			})
+		},
+	)
 }
 
 func favoritesSummary(s *model.State) string {
