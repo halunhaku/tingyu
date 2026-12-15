@@ -407,7 +407,7 @@ func (s *State) Revision() uint64 { return s.revision }
 // Version is the version the About card shows, in the user's terms: it is
 // mygo.json's version (the bundle carries the same number), not a development
 // milestone. Keep the two in step when the release number changes.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Sources returns the sources.
 func (s *State) Sources() []library.Source { return s.sources }

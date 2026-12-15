@@ -69,7 +69,7 @@
 2. 选择本地文件夹，或连接你的 WebDAV / 夸克网盘。
 3. 等待扫描完成，在曲库中选择一首歌开始播放。
 
-> **获取应用**：从 [GitHub Releases](https://github.com/halunhaku/tingyu/releases/tag/v0.1.0) 下载 macOS 体验版，或按各平台说明从源码构建。
+> **获取应用**：从 [GitHub Releases](https://github.com/halunhaku/tingyu/releases/latest) 下载最新 macOS 通用版 DMG，或按各平台说明从源码构建。
 
 ## 从源码构建
 
@@ -150,7 +150,7 @@ gofmt -l .
 
 <!-- project-status:start -->
 
-**项目状态**：候选主线 · 保留项目，按实际使用需求投入。现役客户端版本为 `0.1.0`。
+**项目状态**：持续迭代中 · 现役客户端版本为 `0.2.0`（macOS / Linux / Windows 统一主仓）。
 
 **项目导航**：[全部项目与维护安排](https://github.com/halunhaku)
 

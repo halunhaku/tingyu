@@ -1,7 +1,7 @@
 # Maintainer: halunhaku <halunhaku@users.noreply.github.com>
 
 pkgname=tingyu
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='听屿：把你的音乐，留在自己的岛屿（Linux / Omarchy 版）'
 arch=('x86_64' 'aarch64')

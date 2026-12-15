@@ -272,6 +272,7 @@ func TestPlaylistButtonsDriveTheWholeLifecycle(t *testing.T) {
 	}
 	// The album header's 「加入歌单」 appends the whole album.
 	m.State().OpenAlbum(model.Album{Key: "album", Name: "太阳之子", Artist: "周杰伦", Count: 2})
+	warmModel(m)
 	frame(tt)
 	if err := tt.Click("加入歌单"); err != nil {
 		t.Fatalf("album 加入歌单: %v", err)
@@ -286,6 +287,7 @@ func TestPlaylistButtonsDriveTheWholeLifecycle(t *testing.T) {
 
 	// The playlist page lists them in saved order.
 	m.State().OpenPlaylist(playlist)
+	warmModel(m)
 	frame(tt)
 	if !tt.HasText("4 首") {
 		t.Fatalf("playlist page count missing; texts %q", tt.Texts())
