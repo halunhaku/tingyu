@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // SetFavorite writes the favourite flag of one track.
@@ -32,9 +32,9 @@ func (l *Library) SetFavorites(ctx context.Context, ids []string, favorite bool)
 	if favorite {
 		count = 1
 	}
-	statements := make([]sqlite.Statement, 0, len(ids))
+	statements := make([]sqldb.Statement, 0, len(ids))
 	for _, id := range ids {
-		statements = append(statements, sqlite.Statement{
+		statements = append(statements, sqldb.Statement{
 			SQL:  `UPDATE tracks SET is_favorite = ? WHERE id = ?`,
 			Args: []any{count, id},
 		})

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
 )
@@ -20,7 +20,7 @@ func newLibraryFixture(t *testing.T) *library.Library {
 	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "library.sqlite")
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(ctx, path, sqldb.OpenOptions{})
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)
 	}

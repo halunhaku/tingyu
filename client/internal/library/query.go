@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // SortField is the order a page of tracks comes back in: the table header's
@@ -217,7 +217,7 @@ func (l *Library) CountTracks(ctx context.Context, q TrackQuery) (int, error) {
 }
 
 // tracksFromRows parses a tracks projection (columns, in order).
-func tracksFromRows(rows sqlite.Rows) ([]Track, error) {
+func tracksFromRows(rows sqldb.Rows) ([]Track, error) {
 	out := make([]Track, 0, len(rows.Values))
 	for i, value := range rows.Values {
 		track, err := trackFromRow(value)
@@ -230,7 +230,7 @@ func tracksFromRows(rows sqlite.Rows) ([]Track, error) {
 }
 
 // countValue reads a single COUNT(*) cell.
-func countValue(rows sqlite.Rows) (int, error) {
+func countValue(rows sqldb.Rows) (int, error) {
 	if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
 		return 0, errors.New("library: COUNT(*) returned no row")
 	}

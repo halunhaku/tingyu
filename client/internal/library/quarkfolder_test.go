@@ -2,14 +2,14 @@ package library
 
 import (
 	"context"
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 	"testing"
 )
 
 func TestQuarkFolderPathMigrationKeepsOldReadOnlyLibrariesReadable(t *testing.T) {
 	ctx := context.Background()
 	path := newFixture(t, SchemaVersion, nil)
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(ctx, path, sqldb.OpenOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

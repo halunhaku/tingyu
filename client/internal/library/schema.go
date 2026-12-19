@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // Create makes a new, empty library at path with the shared schema at
@@ -33,7 +33,7 @@ func Create(ctx context.Context, path string) error {
 			return fmt.Errorf("library: create %s: %w", dir, err)
 		}
 	}
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(ctx, path, sqldb.OpenOptions{})
 	if err != nil {
 		return fmt.Errorf("library: create %s: %w", path, err)
 	}
@@ -197,10 +197,10 @@ var placeholderUpdates = []struct{ table, column, value string }{
 // ensureSchema creates missing tables and indexes and adds nullable columns.
 // It runs inside one transaction so a half-applied schema never survives a
 // failure, and it never writes PRAGMA user_version.
-func ensureSchema(ctx context.Context, db *sqlite.DB) error {
-	statements := make([]sqlite.Statement, 0, len(createStatements))
+func ensureSchema(ctx context.Context, db *sqldb.DB) error {
+	statements := make([]sqldb.Statement, 0, len(createStatements))
 	for _, sql := range createStatements {
-		statements = append(statements, sqlite.Statement{SQL: sql})
+		statements = append(statements, sqldb.Statement{SQL: sql})
 	}
 	if _, err := db.Transaction(ctx, statements); err != nil {
 		return fmt.Errorf("library: create schema: %w", err)
@@ -261,7 +261,7 @@ func ensureSchema(ctx context.Context, db *sqlite.DB) error {
 	return nil
 }
 
-func hasColumn(ctx context.Context, db *sqlite.DB, table, column string) (bool, error) {
+func hasColumn(ctx context.Context, db *sqldb.DB, table, column string) (bool, error) {
 	rows, err := db.Query(ctx, "PRAGMA table_info("+quoteIdent(table)+")")
 	if err != nil {
 		return false, fmt.Errorf("library: table_info %s: %w", table, err)

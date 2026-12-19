@@ -12,19 +12,12 @@
 // (docs/research/2026-10-26-mygo-cloudmusic-reference.md §3.8).
 package images
 
-import (
-	"math"
-
-	"github.com/egoist/mygo/style"
-)
+import "math"
 
 // RGB is one opaque sRGB color.
 type RGB struct {
 	R, G, B uint8
 }
-
-// Color converts to the UI's color type.
-func (c RGB) Color() style.Color { return style.RGB(c.R, c.G, c.B) }
 
 // Hex renders the color as #rrggbb, which is what the acceptance record quotes.
 func (c RGB) Hex() string {
@@ -38,10 +31,6 @@ func (c RGB) Hex() string {
 	out[6] = digits[c.B&0xF]
 	return string(out)
 }
-
-// ColorOf converts a UI color back to RGB (alpha is dropped: the pipeline only
-// ever handles opaque token colors).
-func ColorOf(c style.Color) RGB { return RGB{R: c.R, G: c.G, B: c.B} }
 
 // hsl is hue in degrees, saturation and lightness in 0..1 — the same shape as
 // Flutter's HSLColor, so the thresholds below are the Dart ones unchanged.

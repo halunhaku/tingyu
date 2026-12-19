@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 type fixtureTrack struct {
@@ -26,7 +26,7 @@ type fixtureTrack struct {
 func newFixture(t *testing.T, version int, tracks []fixtureTrack) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "library.sqlite")
-	db, err := sqlite.Open(context.Background(), path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(context.Background(), path, sqldb.OpenOptions{})
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)
 	}
@@ -90,9 +90,9 @@ func TestWriteIsRejectedByTheReadOnlyConnection(t *testing.T) {
 	}
 	defer lib.Close()
 
-	var sqliteErr *sqlite.Error
+	var sqliteErr *sqldb.Error
 	if _, err := lib.db.Execute(context.Background(), "CREATE TABLE forbidden (a TEXT)"); !errors.As(err, &sqliteErr) {
-		t.Fatalf("CREATE error = %v, want *sqlite.Error", err)
+		t.Fatalf("CREATE error = %v, want *sqldb.Error", err)
 	}
 	const sqliteReadOnly = 8
 	if sqliteErr.Code != sqliteReadOnly {
@@ -167,7 +167,7 @@ func TestDataDirHonoursEnvironment(t *testing.T) {
 
 func TestOpenWritableAddsMissingSchemaWithoutBumpingVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.sqlite")
-	db, err := sqlite.Open(context.Background(), path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(context.Background(), path, sqldb.OpenOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func mustSources(t *testing.T, lib *Library) []Source {
 	return sources
 }
 
-func schemaVersionValue(t *testing.T, rows sqlite.Rows) int {
+func schemaVersionValue(t *testing.T, rows sqldb.Rows) int {
 	t.Helper()
 	if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
 		t.Fatalf("PRAGMA user_version returned %+v", rows)

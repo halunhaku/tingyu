@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // SourceDeletion is what deleting a source removed.
@@ -80,7 +80,7 @@ func (l *Library) DeleteSource(ctx context.Context, sourceID string) (SourceDele
 
 	// The tracks first: the playlist_items rows cascade on that delete
 	// (PRAGMA foreign_keys is on for every writable connection).
-	if _, err := l.db.Transaction(ctx, []sqlite.Statement{
+	if _, err := l.db.Transaction(ctx, []sqldb.Statement{
 		{SQL: `DELETE FROM tracks WHERE source_id = ?`, Args: []any{sourceID}},
 		{SQL: `DELETE FROM music_sources WHERE id = ?`, Args: []any{sourceID}},
 	}); err != nil {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // pageTrack is one row of a paging fixture, with every column the queries
@@ -37,7 +37,7 @@ type pageTrack struct {
 func newPageFixture(t *testing.T, tracks []pageTrack) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "library.sqlite")
-	db, err := sqlite.Open(context.Background(), path, sqlite.OpenOptions{})
+	db, err := sqldb.Open(context.Background(), path, sqldb.OpenOptions{})
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestQueryPlansUseIndexes(t *testing.T) {
 	}
 }
 
-func planDetails(t *testing.T, rows sqlite.Rows) string {
+func planDetails(t *testing.T, rows sqldb.Rows) string {
 	t.Helper()
 	column := columnIndex(rows.Columns, "detail")
 	if column < 0 {

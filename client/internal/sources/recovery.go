@@ -1,3 +1,5 @@
+//go:build !tingyu_headless
+
 package sources
 
 // Direct-link recovery. A Quark direct link carries its signature in the query

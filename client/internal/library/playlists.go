@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // Playlist is one row of playlists plus its live track count.
@@ -167,14 +167,14 @@ func (l *Library) AddTracksToPlaylist(ctx context.Context, playlistID string, tr
 		return 0, err
 	}
 	next := len(items)
-	statements := make([]sqlite.Statement, 0, len(trackIDs)+1)
+	statements := make([]sqldb.Statement, 0, len(trackIDs)+1)
 	if !denseItems(items) {
 		// Positions have holes (a track was deleted): rewrite them first, or
 		// appending at len(items) would collide with a primary key.
 		statements = append(statements, rewriteItems(playlistID, items)...)
 	}
 	for _, trackID := range trackIDs {
-		statements = append(statements, sqlite.Statement{
+		statements = append(statements, sqldb.Statement{
 			SQL:  `INSERT INTO playlist_items (playlist_id, track_id, position) VALUES (?, ?, ?)`,
 			Args: []any{playlistID, trackID, next},
 		})
@@ -262,14 +262,14 @@ func denseItems(items []item) bool {
 // rewriteItems replaces a playlist's items with ids, numbered from zero. Doing
 // it as one delete followed by ordered inserts avoids every transient primary
 // key conflict a per-row UPDATE would hit while a swap is in progress.
-func rewriteItems(playlistID string, items []item) []sqlite.Statement {
-	statements := make([]sqlite.Statement, 0, len(items)+1)
-	statements = append(statements, sqlite.Statement{
+func rewriteItems(playlistID string, items []item) []sqldb.Statement {
+	statements := make([]sqldb.Statement, 0, len(items)+1)
+	statements = append(statements, sqldb.Statement{
 		SQL:  `DELETE FROM playlist_items WHERE playlist_id = ?`,
 		Args: []any{playlistID},
 	})
 	for position, it := range items {
-		statements = append(statements, sqlite.Statement{
+		statements = append(statements, sqldb.Statement{
 			SQL:  `INSERT INTO playlist_items (playlist_id, track_id, position) VALUES (?, ?, ?)`,
 			Args: []any{playlistID, it.trackID, position},
 		})
@@ -279,7 +279,7 @@ func rewriteItems(playlistID string, items []item) []sqlite.Statement {
 
 // run executes statements in one transaction and bumps the revision, so every
 // query keyed by it refreshes.
-func (l *Library) run(ctx context.Context, statements []sqlite.Statement, what string) error {
+func (l *Library) run(ctx context.Context, statements []sqldb.Statement, what string) error {
 	if len(statements) == 0 {
 		return nil
 	}

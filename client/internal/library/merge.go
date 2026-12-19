@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // Placeholder values the Flutter client uses for unknown metadata. They are
@@ -91,7 +91,7 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 
 	now := time.Now().UTC()
 	seen := make(map[string]bool, len(scanned))
-	statements := make([]sqlite.Statement, 0, len(scanned)+len(existing)+2)
+	statements := make([]sqldb.Statement, 0, len(scanned)+len(existing)+2)
 	var result MergeResult
 	var changedIDs []string
 
@@ -123,7 +123,7 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 			if seen[track.path] {
 				continue
 			}
-			statements = append(statements, sqlite.Statement{
+			statements = append(statements, sqldb.Statement{
 				SQL:  `DELETE FROM tracks WHERE id = ?`,
 				Args: []any{track.id},
 			})
@@ -165,8 +165,8 @@ FROM tracks WHERE source_id = ?`
 	return out, nil
 }
 
-func insertTrack(id, sourceID string, incoming ScannedTrack, now time.Time) sqlite.Statement {
-	return sqlite.Statement{
+func insertTrack(id, sourceID string, incoming ScannedTrack, now time.Time) sqldb.Statement {
+	return sqldb.Statement{
 		SQL: `INSERT INTO tracks
 		  (id, source_id, title, artist, album, duration,
 		   track_number, disc_number, year, genre, bitrate, sample_rate,
@@ -266,8 +266,8 @@ func withFileFacts(old Track, incoming ScannedTrack) (Track, bool) {
 	return merged, changed
 }
 
-func updateTrack(track Track) sqlite.Statement {
-	return sqlite.Statement{
+func updateTrack(track Track) sqldb.Statement {
+	return sqldb.Statement{
 		SQL: `UPDATE tracks SET
 		  title = ?, artist = ?, album = ?, duration = ?,
 		  track_number = ?, disc_number = ?, year = ?, genre = ?,

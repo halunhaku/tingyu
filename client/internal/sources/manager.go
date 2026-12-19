@@ -167,7 +167,7 @@ func (m *Manager) build(source library.Source) (Adapter, error) {
 			return nil, newError(KindAuth, "WebDAV 密码未保存，请重新填写")
 		}
 		adapter, err := NewWebDAV(source.ID, WebDAVOptions{
-			RootURL:  source.WebDAVURL,
+			RootURL:  WebDAVRootURL(source.WebDAVURL, source.WebDAVRootPath),
 			Username: source.WebDAVUsername,
 			Password: password,
 			HTTP:     m.http,

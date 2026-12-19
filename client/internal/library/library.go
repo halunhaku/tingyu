@@ -30,7 +30,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/halunhaku/tingyu/client/internal/sqldb"
 )
 
 // SchemaVersion is the PRAGMA user_version this client reads and writes. The
@@ -154,7 +154,7 @@ func expandHome(path string) (string, error) {
 // Library is an open connection. A read-only Library accepts no write; the
 // writable one is what the M1 app uses.
 type Library struct {
-	db     *sqlite.DB
+	db     *sqldb.DB
 	path   string
 	writes bool
 
@@ -180,7 +180,7 @@ func open(ctx context.Context, path string, writes bool) (*Library, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("library: open %s: %w", path, err)
 	}
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: !writes})
+	db, err := sqldb.Open(ctx, path, sqldb.OpenOptions{ReadOnly: !writes})
 	if err != nil {
 		return nil, fmt.Errorf("library: open %s: %w", path, err)
 	}
@@ -213,7 +213,7 @@ func open(ctx context.Context, path string, writes bool) (*Library, error) {
 	return &Library{db: db, path: path, writes: writes, rowRev: map[string]uint64{}}, nil
 }
 
-func schemaVersion(rows sqlite.Rows) (int, bool) {
+func schemaVersion(rows sqldb.Rows) (int, bool) {
 	if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
 		return 0, false
 	}
