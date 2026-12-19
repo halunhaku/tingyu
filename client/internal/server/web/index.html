@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0E0E10">
+  <meta name="description" content="听屿 · 软路由服务端 Web 管理端与网页试听播放器">
+  <title>听屿 · 软路由服务端</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V6l10-2v10"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="14.5" r="2.5"/></svg>
+        </div>
+        <div>
+          <div class="brand-name">听屿</div>
+          <div class="brand-sub">软路由服务端</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-tab="overview" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>概览</span>
+        </button>
+        <button class="nav-item" data-tab="tracks" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span>曲库</span>
+        </button>
+        <button class="nav-item" data-tab="albums" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3"/></svg>
+          <span>专辑</span>
+        </button>
+        <button class="nav-item" data-tab="artists" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+          <span>艺术家</span>
+        </button>
+        <button class="nav-item" data-tab="playlists" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h10"/><path d="M19 15v6M16 18h6"/></svg>
+          <span>歌单</span>
+        </button>
+        <button class="nav-item" data-tab="sources" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+          <span>来源</span>
+        </button>
+        <button class="nav-item" data-tab="ai" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7L19 16z"/></svg>
+          <span>AI 补全</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-status">
+          <span class="status-dot"></span>
+          <span id="sidebar-status-text">未连接</span>
+        </div>
+        <div class="sidebar-hint">局域网 · Tailscale 私有访问</div>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <button id="menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="打开导航">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="topbar-title" id="page-title">概览</div>
+        <div class="topbar-meta">
+          <span id="version-badge" class="version-badge">v—</span>
+          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">退出登录</button>
+        </div>
+      </header>
+
+      <main id="content" class="content">
+        <section id="view-overview" class="view">
+          <div class="page-head">
+            <div>
+              <h1>概览</h1>
+              <p>听屿服务端运行状态、曲库统计与后台任务</p>
+            </div>
+            <div class="page-actions">
+              <button id="refresh-overview" class="btn btn-sm" type="button">刷新</button>
+              <button id="scan-all-btn" class="btn btn-primary" type="button">扫描全部来源</button>
+            </div>
+          </div>
+          <div id="overview-stats" class="stat-grid"></div>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>任务中心</h2>
+              <span id="jobs-summary" class="hint"></span>
+            </div>
+            <div id="jobs-list" class="jobs-list"></div>
+          </section>
+        </section>
+
+        <section id="view-tracks" class="view hidden">
+          <div class="page-head">
+            <div>
+              <h1>曲库</h1>
+              <p id="tracks-summary">全部曲目</p>
+            </div>
+          </div>
+          <div class="toolbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input id="track-search" type="text" placeholder="搜索歌名、艺术家或专辑…" autocomplete="off">
+            </div>
+            <select id="track-source-filter" class="toolbar-select" aria-label="按来源筛选">
+              <option value="">全部来源</option>
+            </select>
+            <label class="check"><input type="checkbox" id="track-fav-filter"> 仅收藏</label>
+            <div class="toolbar-spacer"></div>
+            <select id="track-sort" class="toolbar-select" aria-label="排序">
+              <option value="title">按标题</option>
+              <option value="artist">按艺术家</option>
+              <option value="album">按专辑</option>
+              <option value="duration">按时长</option>
+              <option value="added">按加入时间</option>
+            </select>
+            <button id="track-order-btn" class="btn btn-sm" type="button" title="切换升降序">升序</button>
+          </div>
+          <div id="tracks-list" class="track-list" data-list="tracks"></div>
+          <div id="tracks-pager" class="pager"></div>
+        </section>
+
+        <section id="view-albums" class="view hidden">
+          <div id="albums-browser">
+            <div class="page-head">
+              <div>
+                <h1>专辑</h1>
+                <p id="albums-summary">按专辑浏览曲库</p>
+              </div>
+              <div class="search-box search-box-inline">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input id="album-search" type="text" placeholder="搜索专辑或艺术家…" autocomplete="off">
+              </div>
+            </div>
+            <div id="albums-grid" class="card-grid"></div>
+            <div id="albums-pager" class="pager"></div>
+          </div>
+          <div id="albums-detail" class="hidden"></div>
+        </section>
+
+        <section id="view-artists" class="view hidden">
+          <div id="artists-browser">
+            <div class="page-head">
+              <div>
+                <h1>艺术家</h1>
+                <p id="artists-summary">按艺术家浏览曲库</p>
+              </div>
+              <div class="search-box search-box-inline">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input id="artist-search" type="text" placeholder="搜索艺术家…" autocomplete="off">
+              </div>
+            </div>
+            <div id="artists-grid" class="card-grid card-grid-wide"></div>
+            <div id="artists-pager" class="pager"></div>
+          </div>
+          <div id="artists-detail" class="hidden"></div>
+        </section>
+
+        <section id="view-playlists" class="view hidden">
+          <div id="playlists-browser">
+            <div class="page-head">
+              <div>
+                <h1>歌单</h1>
+                <p>整理喜欢的曲目与播放队列</p>
+              </div>
+              <button id="new-playlist-btn" class="btn btn-primary" type="button">新建歌单</button>
+            </div>
+            <div id="playlists-list" class="card-grid card-grid-wide"></div>
+          </div>
+          <div id="playlists-detail" class="hidden"></div>
+        </section>
+
+        <section id="view-sources" class="view hidden">
+          <div class="page-head">
+            <div>
+              <h1>音乐来源</h1>
+              <p>本地目录、WebDAV 与夸克网盘</p>
+            </div>
+            <div class="page-actions">
+              <button id="add-local-btn" class="btn btn-sm" type="button">新增本地目录</button>
+              <button id="add-webdav-btn" class="btn btn-sm" type="button">新增 WebDAV</button>
+              <button id="add-quark-btn" class="btn btn-primary btn-sm" type="button">登录夸克网盘</button>
+            </div>
+          </div>
+          <div id="sources-list" class="sources-grid"></div>
+        </section>
+
+        <section id="view-ai" class="view hidden">
+          <div class="page-head">
+            <div>
+              <h1>AI 元数据补全</h1>
+              <p>使用大模型整理文件名并补全曲目标签、封面与歌词</p>
+            </div>
+          </div>
+          <div class="ai-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <h2>模型配置</h2>
+                <span id="ai-key-status" class="badge">未配置</span>
+              </div>
+              <form id="ai-form" class="form">
+                <label class="check"><input type="checkbox" id="ai-enabled"> 启用 AI 补全</label>
+                <div class="field">
+                  <label for="ai-preset">服务预设</label>
+                  <select id="ai-preset">
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="qwen">通义千问 Qwen</option>
+                    <option value="kimi">Kimi</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="ollama">Ollama（本地）</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ai-base-url">Base URL</label>
+                  <input id="ai-base-url" type="url" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="ai-model">Model</label>
+                  <input id="ai-model" type="text" placeholder="deepseek-chat" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="ai-api-key">API Key</label>
+                  <input id="ai-api-key" type="password" placeholder="输入 API Key" autocomplete="new-password">
+                  <div class="hint" id="ai-key-hint"></div>
+                </div>
+                <label class="check" id="ai-clear-key-row">
+                  <input type="checkbox" id="ai-clear-key"> 清除已保存的 API Key
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">保存配置</button>
+                  <button type="button" id="ai-reload-btn" class="btn">重新读取</button>
+                </div>
+              </form>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>批量补全</h2>
+              </div>
+              <p class="hint">对曲库中缺少标签、封面或歌词的曲目批量调用 AI 识别，结果在后台逐批写回曲库。</p>
+              <form id="ai-batch-form" class="form">
+                <label class="check"><input type="checkbox" id="ai-batch-tags-only"> 仅补缺失标签（跳过仅缺封面或歌词的曲目）</label>
+                <div class="field">
+                  <label for="ai-batch-limit">数量上限（0 表示不限制）</label>
+                  <input id="ai-batch-limit" type="number" min="0" step="1" value="0">
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="ai-batch-start">启动批量 AI 补全</button>
+                </div>
+              </form>
+              <div id="ai-batch-status" class="batch-status"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer id="player" class="player" aria-label="播放器">
+      <div class="player-track">
+        <div id="player-cover" class="player-cover">♪</div>
+        <div class="player-meta">
+          <div id="player-title" class="player-title">未在播放</div>
+          <div id="player-artist" class="player-artist">选择一首曲目开始试听</div>
+        </div>
+      </div>
+      <div class="player-center">
+        <div class="player-controls">
+          <button id="prev-btn" class="control-btn" type="button" title="上一首" aria-label="上一首">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h2v14H7zM19 5v14L9 12z"/></svg>
+          </button>
+          <button id="play-btn" class="play-btn" type="button" title="播放" aria-label="播放">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button id="next-btn" class="control-btn" type="button" title="下一首" aria-label="下一首">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15 5h2v14h-2zM5 5l10 7-10 7z"/></svg>
+          </button>
+        </div>
+        <div class="player-progress">
+          <span id="time-current">0:00</span>
+          <input id="progress" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+          <span id="time-duration">0:00</span>
+        </div>
+      </div>
+      <div class="player-right">
+        <button id="mute-btn" class="control-btn" type="button" title="静音" aria-label="静音">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8 8 0 0 1 0 12"/></svg>
+        </button>
+        <input id="volume" type="range" min="0" max="100" value="80" aria-label="音量">
+        <button id="lyrics-btn" class="btn btn-sm" type="button">歌词</button>
+      </div>
+    </footer>
+
+    <aside id="lyrics-drawer" class="drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-heading">
+          <div class="drawer-title">歌词</div>
+          <div id="lyrics-track-label" class="drawer-sub">未选择曲目</div>
+        </div>
+        <button id="lyrics-close" class="icon-btn" type="button" aria-label="关闭歌词抽屉">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="drawer-tabs">
+        <button class="drawer-tab active" data-lyrics-tab="view" type="button">歌词</button>
+        <button class="drawer-tab" data-lyrics-tab="search" type="button">多源搜索</button>
+        <button class="drawer-tab" data-lyrics-tab="edit" type="button">手动编辑</button>
+      </div>
+      <div id="lyrics-panel-view" class="drawer-body">
+        <div class="lyrics-actions">
+          <button id="lyrics-match-btn" class="btn btn-primary btn-sm" type="button">自动匹配歌词</button>
+          <button id="lyrics-refresh-btn" class="btn btn-sm" type="button">重新读取</button>
+        </div>
+        <div id="lyrics-status" class="hint"></div>
+        <div id="lyrics-view" class="lyrics-lines"></div>
+      </div>
+      <div id="lyrics-panel-search" class="drawer-body hidden">
+        <div class="lyrics-actions">
+          <button id="lyrics-search-btn" class="btn btn-primary btn-sm" type="button">搜索多源候选</button>
+          <span class="hint">QQ 音乐 / 网易云 / 酷狗 / LRCLIB</span>
+        </div>
+        <div id="lyrics-search-status" class="hint"></div>
+        <div id="lyrics-candidates" class="candidate-list"></div>
+      </div>
+      <div id="lyrics-panel-edit" class="drawer-body hidden">
+        <div class="hint">粘贴或编辑 LRC 歌词（时间标签如 [00:12.34]，纯文本亦可）。</div>
+        <textarea id="lyrics-editor" class="lyrics-editor" placeholder="[00:00.00]歌词…" spellcheck="false"></textarea>
+        <div class="form-actions">
+          <button id="lyrics-save-btn" class="btn btn-primary btn-sm" type="button">保存歌词</button>
+          <button id="lyrics-reset-editor" class="btn btn-sm" type="button">恢复当前内容</button>
+        </div>
+      </div>
+    </aside>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <div id="login-screen" class="login-screen">
+      <form id="login-form" class="login-card" autocomplete="off">
+        <div class="login-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V6l10-2v10"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="14.5" r="2.5"/></svg>
+          </div>
+          <div>
+            <div class="brand-name">听屿</div>
+            <div class="brand-sub">软路由服务端</div>
+          </div>
+        </div>
+        <div>
+          <h1 class="login-title">进入静室</h1>
+          <p class="login-desc">输入服务端访问令牌（TINGYU_AUTH_TOKEN）以管理曲库与网页试听。</p>
+        </div>
+        <div class="field">
+          <label for="login-token">访问令牌</label>
+          <input id="login-token" type="password" placeholder="粘贴访问令牌" autocomplete="current-password">
+        </div>
+        <div id="login-error" class="login-error hidden"></div>
+        <button id="login-submit" class="btn btn-primary login-btn" type="submit">验证并进入</button>
+        <div class="login-note">令牌仅保存在当前浏览器的本地存储中。</div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/assets/qrcode.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

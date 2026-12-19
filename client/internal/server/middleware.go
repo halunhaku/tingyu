@@ -22,6 +22,13 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 
 		started := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		// Only the static UI shell is public; every API route keeps its strict
+		// Bearer-token check below.
+		if isStaticWebPath(r) {
+			next.ServeHTTP(rec, r)
+			s.logRequest(r, rec.status, started)
+			return
+		}
 		if !s.authorized(r) {
 			rec.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(rec, r, http.StatusUnauthorized, errUnauthorized, "未授权：缺少或无效的访问令牌")

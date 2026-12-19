@@ -1118,3 +1118,86 @@ func TestQuarkCookiePushErrors(t *testing.T) {
 		`{"cookie":"__pus=mock-session","source_id":"src-missing"}`)
 	expectError(t, resp, data, http.StatusNotFound, errSourceNotFound)
 }
+
+func TestWebUIStaticAndAuthIsolation(t *testing.T) {
+	env := newTestEnv(t)
+
+	assetCases := []struct {
+		path        string
+		contentType string
+	}{
+		{"/", "text/html"},
+		{"/index.html", "text/html"},
+		{"/style.css", "text/css"},
+		{"/app.js", "javascript"},
+		{"/favicon.svg", "image/svg+xml"},
+		{"/assets/qrcode.js", "javascript"},
+	}
+	for _, tc := range assetCases {
+		req, err := http.NewRequest(http.MethodGet, env.http.URL+tc.path, nil)
+		if err != nil {
+			t.Fatalf("new request %s: %v", tc.path, err)
+		}
+		resp, err := env.http.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200; body=%s", tc.path, resp.StatusCode, string(body))
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, tc.contentType) {
+			t.Fatalf("GET %s Content-Type = %q, want contains %q", tc.path, ct, tc.contentType)
+		}
+		if tc.path == "/" || tc.path == "/index.html" {
+			if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+				t.Fatalf("GET %s Cache-Control = %q, want no-cache", tc.path, cc)
+			}
+			text := string(body)
+			if !strings.Contains(text, "听屿") || !strings.Contains(strings.ToLower(text), "tingyu") {
+				t.Fatalf("GET %s body missing Tingyu title marker", tc.path)
+			}
+		}
+	}
+
+	// HEAD on the shell returns headers without a body.
+	req, _ := http.NewRequest(http.MethodHead, env.http.URL+"/", nil)
+	resp, err := env.http.Client().Do(req)
+	if err != nil {
+		t.Fatalf("HEAD /: %v", err)
+	}
+	headBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Fatalf("HEAD / status=%d bodyLen=%d, want 200/0", resp.StatusCode, len(headBody))
+	}
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("HEAD / Content-Type = %q", resp.Header.Get("Content-Type"))
+	}
+
+	// API endpoints keep strict Bearer auth.
+	resp, data := doRequest(t, env, http.MethodGet, "/api/v1/info", "", "")
+	expectError(t, resp, data, http.StatusUnauthorized, errUnauthorized)
+
+	// Non-GET requests to the shell still require auth, then return JSON 405.
+	resp, data = doRequest(t, env, http.MethodPost, "/", "", "")
+	expectError(t, resp, data, http.StatusUnauthorized, errUnauthorized)
+	resp, data = doRequest(t, env, http.MethodPost, "/", env.token, "")
+	expectError(t, resp, data, http.StatusMethodNotAllowed, errMethodNotAllowed)
+
+	// Unknown /api paths return JSON 404, never the HTML shell.
+	resp, data = doRequest(t, env, http.MethodGet, "/api/v1/nonexistent", env.token, "")
+	expectError(t, resp, data, http.StatusNotFound, errNotFound)
+	if !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("unknown api Content-Type = %q, want application/json", resp.Header.Get("Content-Type"))
+	}
+	if strings.Contains(strings.ToLower(string(data)), "<!doctype html") {
+		t.Fatalf("unknown api fell back to HTML shell: %s", string(data))
+	}
+
+	// Static shell paths do not expose any data without auth beyond the shell;
+	// arbitrary non-static paths still need auth.
+	resp, data = doRequest(t, env, http.MethodGet, "/unknown-page", "", "")
+	expectError(t, resp, data, http.StatusUnauthorized, errUnauthorized)
+}

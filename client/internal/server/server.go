@@ -306,9 +306,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/jobs/{id}", h(map[string]http.HandlerFunc{"GET": s.handleGetJob}))
 	s.mux.HandleFunc("/api/v1/jobs/{id}/cancel", h(map[string]http.HandlerFunc{"POST": s.handleCancelJob}))
 
-	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	// Unknown /api paths always stay JSON 404s; the embedded Web UI is served
+	// for the shell paths and never shadows /api.
+	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, errNotFound, "接口不存在")
 	})
+	s.mux.HandleFunc("/", s.handleWeb)
 }
 
 // requireLibrary returns the open library and writes 503 when unavailable.
