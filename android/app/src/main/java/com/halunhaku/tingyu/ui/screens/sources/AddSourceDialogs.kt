@@ -1,7 +1,11 @@
 package com.halunhaku.tingyu.ui.screens.sources
 
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
@@ -63,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,8 +102,10 @@ import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuSpace
 import com.halunhaku.tingyu.ui.theme.TingyuType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Bottom sheet offering the four ways to add a music source.
@@ -152,7 +160,7 @@ fun AddSourceChooserSheet(
             TingyuActionRow(
                 icon = Icons.Filled.CloudQueue,
                 label = "夸克网盘",
-                supportingText = "扫码登录或导入 Cookie，再选择网盘音乐目录",
+                supportingText = "网页登录、扫码或导入 Cookie，再选择网盘音乐目录",
                 tint = colors.accent,
                 onClick = onQuark,
             )
@@ -651,7 +659,7 @@ private fun QuarkLoginStep(
     var method by remember { mutableIntStateOf(0) }
     Column(modifier = Modifier.fillMaxSize()) {
         TingyuSegmentedTabs(
-            tabs = listOf("扫码登录", "Cookie 导入"),
+            tabs = listOf("网页登录", "Cookie", "扫码"),
             selectedIndex = method,
             onSelected = { method = it },
             modifier = Modifier
@@ -663,10 +671,10 @@ private fun QuarkLoginStep(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            if (method == 0) {
-                QuarkQrLogin(container = container, onLoggedIn = onLoggedIn)
-            } else {
-                QuarkCookieLogin(container = container, onLoggedIn = onLoggedIn)
+            when (method) {
+                0 -> QuarkWebViewLogin(container = container, onLoggedIn = onLoggedIn)
+                1 -> QuarkCookieLogin(container = container, onLoggedIn = onLoggedIn)
+                else -> QuarkQrLogin(container = container, onLoggedIn = onLoggedIn)
             }
         }
     }
@@ -678,17 +686,24 @@ private fun QuarkQrLogin(
     onLoggedIn: (cookie: String, accountName: String?) -> Unit,
 ) {
     val colors = LocalTingyuColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var refreshKey by remember { mutableIntStateOf(0) }
     var starting by remember { mutableStateOf(true) }
     var session by remember { mutableStateOf<QuarkQrSession?>(null) }
     var startError by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<QrStatus>(QrStatus.Waiting) }
+    var savingQr by remember { mutableStateOf(false) }
+    var saveNotice by remember { mutableStateOf<String?>(null) }
+    var saveNoticeIsError by remember { mutableStateOf(false) }
 
     LaunchedEffect(refreshKey) {
         starting = true
         session = null
         startError = null
         status = QrStatus.Waiting
+        saveNotice = null
+        saveNoticeIsError = false
         container.sourceCoordinator.startQuarkQrLogin()
             .onSuccess { session = it }
             .onFailure {
@@ -824,6 +839,46 @@ private fun QuarkQrLogin(
                         filled = true,
                         onClick = { refreshKey += 1 },
                     )
+                }
+                if (status !is QrStatus.Confirmed) {
+                    Spacer(Modifier.height(TingyuSpace.Space12))
+                    TingyuChipButton(
+                        label = if (savingQr) "保存中…" else "保存二维码到相册",
+                        icon = Icons.Filled.Download,
+                        enabled = !savingQr,
+                        onClick = {
+                            val content = session?.qrContent ?: return@TingyuChipButton
+                            savingQr = true
+                            saveNotice = null
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    saveQuarkQrToGallery(context, content)
+                                }
+                                savingQr = false
+                                result
+                                    .onSuccess { message ->
+                                        saveNoticeIsError = false
+                                        saveNotice = message
+                                    }
+                                    .onFailure { error ->
+                                        saveNoticeIsError = true
+                                        saveNotice = error.message
+                                            ?.takeIf { message -> message.isNotBlank() }
+                                            ?: "保存失败，请重试"
+                                    }
+                            }
+                        },
+                    )
+                    val notice = saveNotice
+                    if (!notice.isNullOrBlank()) {
+                        Spacer(Modifier.height(TingyuSpace.Space8))
+                        Text(
+                            text = notice,
+                            style = TingyuType.Small,
+                            color = if (saveNoticeIsError) colors.danger else colors.success,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
 
@@ -1138,7 +1193,10 @@ private fun QuarkFolderStep(
 }
 
 /** Renders [content] as a QR code bitmap with a clean white margin. */
-private fun generateQrBitmap(content: String, sizePx: Int): ImageBitmap? = runCatching {
+private fun generateQrBitmap(content: String, sizePx: Int): ImageBitmap? =
+    generateQrBitmapAndroid(content, sizePx)?.asImageBitmap()
+
+private fun generateQrBitmapAndroid(content: String, sizePx: Int): Bitmap? = runCatching {
     val hints = mapOf<EncodeHintType, Any>(
         EncodeHintType.MARGIN to 1,
         EncodeHintType.CHARACTER_SET to "UTF-8",
@@ -1151,5 +1209,51 @@ private fun generateQrBitmap(content: String, sizePx: Int): ImageBitmap? = runCa
             pixels[rowOffset + x] = if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE
         }
     }
-    Bitmap.createBitmap(pixels, sizePx, sizePx, Bitmap.Config.ARGB_8888).asImageBitmap()
+    Bitmap.createBitmap(pixels, sizePx, sizePx, Bitmap.Config.ARGB_8888)
 }.getOrNull()
+
+/**
+ * Saves the login QR code into the shared gallery.
+ *
+ * Android 10+ (scoped storage) writes through MediaStore into Pictures/Tingyu
+ * without any dangerous storage permission. Android 9 and below would need
+ * WRITE_EXTERNAL_STORAGE, which the app deliberately does not request, so it
+ * returns a clear message instead of attempting a failing insert.
+ */
+private fun saveQuarkQrToGallery(context: Context, content: String): Result<String> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        return Result.failure(
+            IllegalStateException("Android 9 及以下系统暂不支持直接保存到相册，请截图保存二维码后到夸克 App 相册识别"),
+        )
+    }
+    val bitmap = generateQrBitmapAndroid(content, 720)
+        ?: return Result.failure(IllegalStateException("无法生成二维码图片，请刷新后重试"))
+    return runCatching {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "tingyu_quark_login_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Tingyu")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri = resolver.insert(collection, values)
+            ?: throw IllegalStateException("无法在相册中创建图片")
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("无法打开相册输出流")
+            output.use { stream ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                    throw IllegalStateException("写入二维码图片失败")
+                }
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (error: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw error
+        }
+        "二维码已保存到相册 Pictures/Tingyu，可打开夸克 App 扫一扫 → 相册识别"
+    }
+}

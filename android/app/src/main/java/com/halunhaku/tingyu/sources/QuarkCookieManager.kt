@@ -204,3 +204,33 @@ class QuarkCookieManager(
 
     fun jar(): QuarkCookieJar = cookieJar
 }
+
+/**
+ * Merges cookie headers read from several Quark domains (pan, drive, drive-pc,
+ * passport, uop) into one canonical Cookie request header. Later values win
+ * while the first-seen order is kept; blank, malformed and attribute segments
+ * are dropped by [QuarkCookieJar].
+ */
+fun mergeCookieHeaders(rawHeaders: List<String?>): String {
+    val jar = QuarkCookieJar()
+    for (raw in rawHeaders) {
+        if (raw.isNullOrBlank()) continue
+        val parsed = QuarkCookieJar.parse(raw)
+        val values = parsed.cookies()
+        for (name in parsed.names()) {
+            val value = values[name] ?: continue
+            jar.putPair("$name=$value")
+        }
+    }
+    return jar.header()
+}
+
+/**
+ * True when [cookie] carries a Quark login session cookie (`__pus` or
+ * `__puus`). Anonymous browser cookies alone do not count.
+ */
+fun hasQuarkSessionCookie(cookie: String): Boolean {
+    if (cookie.isBlank()) return false
+    val jar = QuarkCookieJar.parse(cookie)
+    return jar.has("__pus") || jar.has("__puus")
+}

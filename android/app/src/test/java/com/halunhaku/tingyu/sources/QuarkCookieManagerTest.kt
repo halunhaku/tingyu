@@ -101,4 +101,43 @@ class QuarkCookieManagerTest {
         assertFalse(jar.has("session"))
         assertEquals("a=1", jar.header())
     }
+
+    @Test
+    fun mergeCookieHeadersCombinesDomainsAndLetsLaterValuesWin() {
+        val merged = mergeCookieHeaders(
+            listOf(
+                "__pus=from-pan; b=1",
+                null,
+                "__puus=from-drive; b=2; c=3",
+                "   ",
+                "__pus=from-uop; d=4",
+            ),
+        )
+        assertEquals("__pus=from-uop; b=2; __puus=from-drive; c=3; d=4", merged)
+        assertEquals("", mergeCookieHeaders(listOf(null, "", "   ")))
+        assertEquals("", mergeCookieHeaders(emptyList()))
+    }
+
+    @Test
+    fun mergeCookieHeadersFiltersBlankInvalidAndAttributeSegments() {
+        val merged = mergeCookieHeaders(
+            listOf(
+                "Cookie: good=1; bad=; in valid=2; Path=/; domain=pan.quark.cn; weird",
+                "good=3; other=4\r\n",
+                "=oops; =;",
+            ),
+        )
+        assertEquals("good=3; other=4", merged)
+    }
+
+    @Test
+    fun hasQuarkSessionCookieDetectsPusAndPuusOnly() {
+        assertTrue(hasQuarkSessionCookie("a=1; __pus=token; b=2"))
+        assertTrue(hasQuarkSessionCookie("__puus=token"))
+        assertTrue(hasQuarkSessionCookie("Cookie: __pus=token"))
+        assertFalse(hasQuarkSessionCookie("a=1; b=2"))
+        assertFalse(hasQuarkSessionCookie("__pus=; __puus=  "))
+        assertFalse(hasQuarkSessionCookie(""))
+        assertFalse(hasQuarkSessionCookie("   "))
+    }
 }
