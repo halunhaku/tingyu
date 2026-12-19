@@ -1,0 +1,89 @@
+# Headless server release workflow.
+#
+# Triggered by `server-v*` tags (or manually with a version input). Runs the
+# headless Go test suite, checks that tingyu-server has no mygo dependency,
+# cross-builds static linux-amd64 / linux-arm64 binaries with SHA256SUMS and
+# publishes them together with the iStoreOS deployment files.
+name: Server release
+
+on:
+  push:
+    tags:
+      - 'server-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, e.g. server-v0.1.0 (also used as TINGYU_VERSION)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: server-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: test, build static binaries, publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/go.mod
+          cache: true
+          cache-dependency-path: client/go.sum
+
+      - name: Resolve release tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ "$TAG" != server-v* ]]; then
+            TAG="server-v${TAG#v}"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "release tag: $TAG"
+
+      - name: Headless server tests
+        working-directory: client
+        run: CGO_ENABLED=0 go test -tags tingyu_headless ./internal/sqldb/... ./internal/library/... ./internal/sources/... ./internal/server/...
+
+      - name: Verify tingyu-server has no mygo dependency
+        working-directory: client
+        run: |
+          if go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -qi mygo; then
+            echo "tingyu-server must not depend on mygo:" >&2
+            go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -i mygo >&2
+            exit 1
+          fi
+          echo "CLEAN: no mygo deps"
+
+      - name: Build static server binaries
+        working-directory: client
+        run: TINGYU_VERSION="$TAG" ./scripts/server-build.sh all
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          assets=(
+            client/build/server/tingyu-server-linux-amd64
+            client/build/server/tingyu-server-linux-arm64
+            client/build/server/SHA256SUMS
+            deploy/istoreos/tingyu-server.init
+            deploy/istoreos/tingyu-server.env.example
+          )
+          notes="听屿无头服务端（tingyu-server）静态二进制，用于 iStoreOS / Linux 软路由。包含 linux-amd64 与 linux-arm64，校验值见 SHA256SUMS，部署脚本见 deploy/istoreos/。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "听屿服务端 ${TAG}" \
+              --notes "$notes"
+          fi

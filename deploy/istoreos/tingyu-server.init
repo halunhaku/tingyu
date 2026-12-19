@@ -1,0 +1,44 @@
+#!/bin/sh /etc/rc.common
+
+# Tingyu Server procd init script for OpenWrt / iStoreOS.
+# 安装：cp tingyu-server.init /etc/init.d/tingyu-server && chmod 755 /etc/init.d/tingyu-server
+# 配置：/etc/tingyu-server/tingyu-server.env（参见 tingyu-server.env.example）
+
+USE_PROCD=1
+START=99
+STOP=10
+
+PROG=/usr/bin/tingyu-server
+ENV_FILE=/etc/tingyu-server/tingyu-server.env
+
+start_service() {
+	if [ ! -x "$PROG" ]; then
+		logger -t tingyu-server "未找到可执行文件：$PROG"
+		return 1
+	fi
+	if [ ! -r "$ENV_FILE" ]; then
+		logger -t tingyu-server "未找到配置文件：$ENV_FILE"
+		return 1
+	fi
+
+	procd_open_instance tingyu-server
+	# 由 shell 读取 env 文件后 exec 二进制，procd 跟踪的仍是 tingyu-server 进程；
+	# env 文件使用 KEY="value" 形式（POSIX shell 语法），支持 # 注释。
+	procd_set_param command /bin/sh -c "set -a; . '$ENV_FILE'; set +a; exec '$PROG'"
+	# respawn threshold timeout retry：配合外接盘挂载较慢或 Tailscale 晚于服务启动的情况。
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	# env 文件变化时 procd 可感知（reload 需要手动 /etc/init.d/tingyu-server restart）。
+	procd_set_param file "$ENV_FILE"
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "tingyu-server"
+}
