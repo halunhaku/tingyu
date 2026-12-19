@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Direction A light tokens: canvas and window background. -->
+    <color name="tingyu_canvas">#F4F4F1</color>
+</resources>

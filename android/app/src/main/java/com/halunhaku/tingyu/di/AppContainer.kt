@@ -1,0 +1,102 @@
+package com.halunhaku.tingyu.di
+
+import android.content.Context
+import com.halunhaku.tingyu.BuildConfig
+import com.halunhaku.tingyu.data.db.TingyuDatabase
+import com.halunhaku.tingyu.data.prefs.CredentialStore
+import com.halunhaku.tingyu.data.prefs.SettingsStore
+import com.halunhaku.tingyu.data.repository.LibraryRepository
+import com.halunhaku.tingyu.domain.model.EnrichCoordinator
+import com.halunhaku.tingyu.domain.model.PlaybackController
+import com.halunhaku.tingyu.domain.model.SourceCoordinator
+import com.halunhaku.tingyu.enrich.MultiSourceEnricher
+import com.halunhaku.tingyu.playback.TingyuExoPlayerController
+import com.halunhaku.tingyu.sources.SourceCoordinatorImpl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manual dependency graph for the app. Everything is lazy so Application
+ * creation stays cheap and unit tests can construct pieces in isolation.
+ *
+ * Stage 5 binds the real Media3 playback controller, SAF/WebDAV/Quark source
+ * coordinator and multi-source enricher behind the interface types.
+ */
+class AppContainer(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+
+    /** Long-lived IO scope for fire-and-forget callbacks (cookie rotation). */
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val database: TingyuDatabase by lazy { TingyuDatabase.build(appContext) }
+
+    val libraryRepository: LibraryRepository by lazy { LibraryRepository(database) }
+
+    val settingsStore: SettingsStore by lazy { SettingsStore(appContext) }
+
+    val credentialStore: CredentialStore by lazy { CredentialStore(appContext) }
+
+    /**
+     * Shared OkHttp client for WebDAV, Quark, lyrics and AI calls.
+     * Debug builds log request lines and headers only — never bodies — so a
+     * Cookie or password cannot leak into logcat.
+     */
+    val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .apply {
+                if (BuildConfig.DEBUG) {
+                    addInterceptor(
+                        HttpLoggingInterceptor().apply {
+                            level = HttpLoggingInterceptor.Level.BASIC
+                        },
+                    )
+                }
+            }
+            .build()
+    }
+
+    val playbackController: PlaybackController by lazy {
+        TingyuExoPlayerController(
+            context = appContext,
+            streamResolver = sourceCoordinator,
+            libraryRepository = libraryRepository,
+            settingsStore = settingsStore,
+            httpClient = httpClient,
+            onSetCookie = { sourceId, setCookies ->
+                val coordinator = sourceCoordinator as? SourceCoordinatorImpl
+                if (coordinator != null) {
+                    appScope.launch {
+                        runCatching { coordinator.onQuarkSetCookie(sourceId, setCookies) }
+                    }
+                }
+            },
+        )
+    }
+
+    val enrichCoordinator: EnrichCoordinator by lazy {
+        MultiSourceEnricher(
+            http = httpClient,
+            repository = libraryRepository,
+            settingsStore = settingsStore,
+            credentialStore = credentialStore,
+        )
+    }
+
+    val sourceCoordinator: SourceCoordinator by lazy {
+        SourceCoordinatorImpl(
+            context = appContext,
+            repository = libraryRepository,
+            credentialStore = credentialStore,
+            httpClient = httpClient,
+        )
+    }
+}

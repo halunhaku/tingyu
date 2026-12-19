@@ -1,0 +1,118 @@
+package com.halunhaku.tingyu.domain.model
+
+import com.halunhaku.tingyu.data.db.MusicSourceEntity
+import com.halunhaku.tingyu.data.db.TrackEntity
+import kotlinx.coroutines.flow.StateFlow
+
+/** The source families the Android client supports. */
+enum class SourceKind(val wireValue: String) {
+    LOCAL("local"),
+    WEBDAV("webdav"),
+    QUARK("quark"),
+    TINGYU_SERVER("tingyu_server");
+
+    companion object {
+        fun fromWire(value: String): SourceKind? =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) }
+    }
+}
+
+/** Live progress of one source sync, published by SourceCoordinator.syncProgress. */
+data class SyncProgress(
+    val sourceId: String,
+    val running: Boolean,
+    val scanned: Int = 0,
+    val total: Int = 0,
+    val message: String = "",
+)
+
+/** One folder entry returned by Quark's folder listing. */
+data class QuarkFolderEntry(
+    val fid: String,
+    val name: String,
+    val isDir: Boolean,
+)
+
+/** QR login session: the opaque token we poll with and the content to encode. */
+data class QuarkQrSession(
+    val token: String,
+    val qrContent: String,
+)
+
+/** Result of one poll against a Quark QR login session. */
+sealed interface QuarkQrPollResult {
+    data object Waiting : QuarkQrPollResult
+    data object Scanned : QuarkQrPollResult
+    data class Confirmed(val cookie: String, val accountName: String?) : QuarkQrPollResult
+    data object Expired : QuarkQrPollResult
+    data class Error(val message: String) : QuarkQrPollResult
+}
+
+/**
+ * Source management + stream resolution. Stage 4's source layer implements
+ * this interface on top of SAF, WebDAV and the Quark client.
+ */
+interface SourceCoordinator : StreamResolver {
+    val syncProgress: StateFlow<Map<String, SyncProgress>>
+
+    suspend fun addLocalSource(name: String, treeUri: String): Result<MusicSourceEntity>
+
+    suspend fun testWebDav(
+        url: String,
+        username: String,
+        password: String,
+        rootPath: String,
+    ): Result<Unit>
+
+    suspend fun addWebDavSource(
+        name: String,
+        url: String,
+        username: String,
+        password: String,
+        rootPath: String,
+    ): Result<MusicSourceEntity>
+
+    suspend fun startQuarkQrLogin(): Result<QuarkQrSession>
+
+    suspend fun pollQuarkQrLogin(token: String): QuarkQrPollResult
+
+    /** Validates a scanned Cookie and returns the account display name. */
+    suspend fun validateQuarkCookie(cookie: String): Result<String>
+
+    suspend fun listQuarkFolders(
+        cookie: String,
+        parentFid: String = "0",
+    ): Result<List<QuarkFolderEntry>>
+
+    suspend fun addQuarkSource(
+        name: String,
+        cookie: String,
+        accountName: String?,
+        folderFid: String,
+        folderPath: String,
+    ): Result<MusicSourceEntity>
+
+    /** Probes `GET /api/v1/info` on a remote Tingyu Server (verifies the token). */
+    suspend fun testTingyuServer(baseUrl: String, token: String): Result<ServerInfo>
+
+    /** Adds a `tingyu_server` source; the token is stored encrypted in CredentialStore. */
+    suspend fun addTingyuServerSource(
+        name: String,
+        baseUrl: String,
+        token: String,
+    ): Result<MusicSourceEntity>
+
+    /**
+     * Pulls lyrics from the remote Tingyu Server for a track whose local
+     * lyrics are empty. Non-remote tracks resolve to `null`.
+     */
+    suspend fun fetchRemoteLyrics(track: TrackEntity): Result<String?>
+
+    /** Triggers `POST /api/v1/scan` on a `tingyu_server` source. */
+    suspend fun triggerRemoteScan(sourceId: String): Result<ServerJob>
+
+    /** Runs one sync and returns the number of tracks stored. */
+    suspend fun syncSource(sourceId: String): Result<Int>
+
+    suspend fun deleteSource(sourceId: String)
+}

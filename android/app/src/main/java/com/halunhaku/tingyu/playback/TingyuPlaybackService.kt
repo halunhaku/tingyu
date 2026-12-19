@@ -1,0 +1,168 @@
+package com.halunhaku.tingyu.playback
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+
+/**
+ * Process-wide owner of the single ExoPlayer used by both
+ * [TingyuPlaybackService] (which exposes it through a MediaSession for the
+ * notification, lock screen and Bluetooth/car controls) and
+ * [TingyuExoPlayerController] (which drives queue resolution and state).
+ *
+ * Keeping the player here guarantees the service and controller never create
+ * two ExoPlayer instances or two data-source factories. The application
+ * context is held only for creating the player; no Activity is leaked.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+object PlaybackPlayerHolder {
+
+    data class Components(
+        val player: ExoPlayer,
+        val registry: StreamHeaderRegistry,
+        val dataSourceFactory: PerRequestHttpDataSourceFactory,
+    )
+
+    private val lock = Any()
+
+    @Volatile
+    private var components: Components? = null
+
+    /**
+     * Optional hook for rotated Quark cookies (`Set-Cookie` on a playback
+     * response). The source layer can install it here so the shared OkHttp
+     * interceptor persists a new `__puus` without exposing credentials to
+     * other requests.
+     */
+    @Volatile
+    var onSetCookie: ((sourceId: String, setCookies: List<String>) -> Unit)? = null
+
+    fun ensure(context: Context, httpClient: OkHttpClient? = null): Components {
+        components?.let { return it }
+        synchronized(lock) {
+            components?.let { return it }
+            val appContext = context.applicationContext
+            val client = httpClient ?: OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+            val registry = StreamHeaderRegistry()
+            val dataSourceFactory = PerRequestHttpDataSourceFactory(
+                baseClient = client,
+                registry = registry,
+                onSetCookie = { sourceId, setCookies ->
+                    onSetCookie?.invoke(sourceId, setCookies)
+                },
+            )
+            val defaultDataSourceFactory = DefaultDataSource.Factory(appContext, dataSourceFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(defaultDataSourceFactory)
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
+            val player = ExoPlayer.Builder(appContext)
+                .setLooper(Looper.getMainLooper())
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .build()
+            val created = Components(
+                player = player,
+                registry = registry,
+                dataSourceFactory = dataSourceFactory,
+            )
+            components = created
+            return created
+        }
+    }
+
+    fun playerOrNull(): ExoPlayer? = components?.player
+
+    fun componentsOrNull(): Components? = components
+
+    /** Test/teardown helper: releases the shared player and clears the holder. */
+    fun release() {
+        synchronized(lock) {
+            components?.player?.release()
+            components = null
+        }
+    }
+}
+
+/**
+ * Media3 [MediaSessionService] backing background playback.
+ *
+ * It hosts the MediaSession for notification/lock-screen/Bluetooth controls
+ * and shares [PlaybackPlayerHolder]'s single ExoPlayer with
+ * [TingyuExoPlayerController]. The service is only started when playback
+ * actually begins ([start]); constructing the controller never starts it.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class TingyuPlaybackService : MediaSessionService() {
+
+    private var mediaSession: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val components = PlaybackPlayerHolder.ensure(applicationContext)
+        val builder = MediaSession.Builder(this, components.player)
+        contentPendingIntent()?.let { builder.setSessionActivity(it) }
+        mediaSession = builder.build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onDestroy() {
+        mediaSession?.release()
+        mediaSession = null
+        super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun contentPendingIntent(): PendingIntent? {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        launchIntent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        return PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    companion object {
+        /**
+         * Starts the foreground media service. Safe to call when the app is in
+         * the background: Android 12+ may reject the start, in which case
+         * in-process playback still works and the notification is skipped.
+         */
+        fun start(context: Context) {
+            val appContext = context.applicationContext
+            try {
+                appContext.startForegroundService(Intent(appContext, TingyuPlaybackService::class.java))
+            } catch (_: RuntimeException) {
+                // ForegroundServiceStartNotAllowedException (or similar) when
+                // started from the background; playback stays functional.
+            }
+        }
+    }
+}

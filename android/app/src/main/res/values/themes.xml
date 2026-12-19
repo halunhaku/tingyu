@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Pre-Compose window theme. Once MainActivity calls enableEdgeToEdge() and
+      draws TingyuTheme, the Compose surface owns every pixel; this theme only
+      decides the launch window background and system bar defaults.
+    -->
+    <style name="Theme.Tingyu" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/tingyu_canvas</item>
+        <item name="android:colorBackground">@color/tingyu_canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

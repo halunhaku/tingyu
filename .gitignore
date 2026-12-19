@@ -48,8 +48,22 @@ design/icon-proposals/cleanup-preview/
 *.db
 *.db-*
 
-# makepkg output
-pkg/
-src/
+# makepkg output (anchored: do not hide android/app/src or nested source trees)
+/pkg/
+/src/
 *.pkg.tar.zst
 *.pkg.tar.xz
+
+# Android / Gradle
+.gradle/
+local.properties
+*.iml
+.idea/
+.kotlin/
+*.apk
+*.aab
+keystore.properties
+android/build/
+android/app/build/
+android/app/schemas/
+android/.cxx/

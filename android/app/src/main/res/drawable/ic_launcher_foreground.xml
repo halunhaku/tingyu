@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Direction A 声屿 glyph extracted from client/resources/icon.svg:
+  two beamed notes, two note heads and the wave underneath.
+  The glyph (4..20 x 4..24 in the SVG's inner coordinate space) is placed in
+  the 108dp adaptive canvas centred at (54, 54) inside the 66dp safe circle.
+  Mapping: x108 = 25.5 + 2.375 * x, y108 = 20.75 + 2.375 * y.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="25.5"
+        android:translateY="20.75"
+        android:scaleX="2.375"
+        android:scaleY="2.375">
+        <!-- Beamed notes: M9 15V6l9-2v9M9 9l9-2 -->
+        <path
+            android:pathData="M9,15V6l9,-2v9M9,9l9,-2"
+            android:strokeColor="#17171A"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000" />
+        <!-- Left note head: ellipse cx=6.5 cy=15 rx=2.5 ry=2 -->
+        <path
+            android:pathData="M4,15a2.5,2 0 1,0 5,0a2.5,2 0 1,0 -5,0z"
+            android:strokeColor="#17171A"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000" />
+        <!-- Right note head: ellipse cx=15.5 cy=13 rx=2.5 ry=2 -->
+        <path
+            android:pathData="M13,13a2.5,2 0 1,0 5,0a2.5,2 0 1,0 -5,0z"
+            android:strokeColor="#17171A"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000" />
+        <!-- Wave: M4 20q4 4 8 0t8 0 -->
+        <path
+            android:pathData="M4,20q4,4 8,0t8,0"
+            android:strokeColor="#17171A"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000" />
+    </group>
+</vector>
