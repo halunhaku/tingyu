@@ -10,6 +10,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Android 11+ package visibility: detect and launch the Quark app for
+         one-tap in-app login confirmation. -->
+    <queries>
+        <package android:name="com.quark.clouddrive" />
+        <package android:name="com.quark.browser" />
+    </queries>
+
     <application
         android:name=".TingyuApplication"
         android:allowBackup="true"

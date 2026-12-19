@@ -5,10 +5,15 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +39,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.sources.QuarkClient
@@ -79,6 +85,7 @@ fun QuarkWebViewLogin(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var lastAttemptedCookie by remember { mutableStateOf("") }
+    var pageError by remember { mutableStateOf<String?>(null) }
 
     fun readCookieHeader(): String {
         val manager = CookieManager.getInstance()
@@ -136,6 +143,7 @@ fun QuarkWebViewLogin(
     fun reloadLoginPage() {
         statusMessage = null
         statusIsError = false
+        pageError = null
         lastAttemptedCookie = ""
         loading = true
         progress = 0f
@@ -226,56 +234,118 @@ fun QuarkWebViewLogin(
                     .padding(horizontal = TingyuSpace.Space12, vertical = TingyuSpace.Space2),
             )
         }
-        AndroidView(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            factory = { viewContext ->
-                WebView(viewContext).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    settings.userAgentString = QuarkClient.USER_AGENT
-                    val cookieManager = CookieManager.getInstance()
-                    cookieManager.setAcceptCookie(true)
-                    cookieManager.setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            progress = newProgress / 100f
-                            loading = newProgress < 100
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { viewContext ->
+                    WebView(viewContext).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.userAgentString = QuarkClient.USER_AGENT
+                        val cookieManager = CookieManager.getInstance()
+                        cookieManager.setAcceptCookie(true)
+                        cookieManager.setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress / 100f
+                                loading = newProgress < 100
+                            }
                         }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            loading = true
-                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                loading = true
+                                pageError = null
+                            }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            loading = false
-                            progress = 1f
-                            view?.let { fitDesktopLayout(it) }
-                            view?.let { rewriteIntentLinks(it) }
-                            probe(auto = true)
-                        }
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                loading = false
+                                progress = 1f
+                                view?.let { applyResponsiveViewport(it) }
+                                view?.let { rewriteIntentLinks(it) }
+                                probe(auto = true)
+                            }
 
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                        ): Boolean {
-                            val target = request?.url?.toString() ?: return true
-                            return handleWebNavigation(view, target) { probe(auto = true) }
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                loading = false
+                                val description = error?.description?.toString()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "网络连接失败"
+                                pageError = "登录页面加载失败：$description"
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                val statusCode = errorResponse?.statusCode ?: return
+                                if (statusCode < 400) return
+                                loading = false
+                                pageError = "登录页面加载失败（HTTP $statusCode），请检查网络后重试"
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val target = request?.url?.toString() ?: return true
+                                return handleWebNavigation(view, target) { probe(auto = true) }
+                            }
                         }
+                        webView = this
+                        loadUrl(QUARK_LOGIN_URL)
                     }
-                    webView = this
-                    loadUrl(QUARK_LOGIN_URL)
+                },
+            )
+            val error = pageError
+            if (error != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.canvas)
+                        .padding(TingyuSpace.Space24),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = "无法加载登录页面",
+                        style = TingyuType.H3,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = error,
+                        style = TingyuType.Small,
+                        color = colors.danger,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = TingyuSpace.Space8),
+                    )
+                    TingyuChipButton(
+                        label = "重新加载",
+                        icon = Icons.Filled.Refresh,
+                        filled = true,
+                        onClick = { reloadLoginPage() },
+                        modifier = Modifier.padding(top = TingyuSpace.Space16),
+                    )
                 }
-            },
-        )
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -293,9 +363,12 @@ fun QuarkWebViewLogin(
     }
 }
 
-/** Official PC CAS login page taken from the Flutter client (8d008a22). */
-private const val QUARK_LOGIN_URL =
-    "https://uop.quark.cn/cas/custom/login?custom_login_type=common&client_id=532&display=pc"
+/**
+ * Mobile SMS login page: verified on-device to return HTTP 200 (the old
+ * `custom_login_type=common` page was retired).
+ */
+internal const val QUARK_LOGIN_URL =
+    "https://uop.quark.cn/cas/custom/login?custom_login_type=mobile&client_id=532&display=pc"
 
 /** Quark domains that participate in the CAS login flow. */
 private val COOKIE_ORIGINS = listOf(
@@ -355,17 +428,24 @@ internal fun parseIntentFallbackUrl(url: String): String? {
     return null
 }
 
-/** Desktop login page is laid out for wide screens; fit it to the phone. */
-private fun fitDesktopLayout(view: WebView) {
+/**
+ * Gives the mobile login page a readable phone viewport instead of the old
+ * `initial-scale=0.28` shrink, while keeping pinch-to-zoom available so the
+ * SMS inputs stay legible and tappable.
+ */
+private fun applyResponsiveViewport(view: WebView) {
     view.evaluateJavascript(
         """(function () {
-  document.querySelectorAll('meta[name="viewport"]').forEach(function (node) {
-    node.remove();
-  });
-  var meta = document.createElement('meta');
-  meta.name = 'viewport';
-  meta.content = 'width=1280, initial-scale=0.28, maximum-scale=3, user-scalable=yes';
-  document.head.appendChild(meta);
+  var content = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+  var metas = document.querySelectorAll('meta[name="viewport"]');
+  if (!metas || metas.length === 0) {
+    var meta = document.createElement('meta');
+    meta.name = 'viewport';
+    meta.content = content;
+    document.head.appendChild(meta);
+  } else {
+    metas.forEach(function (node) { node.content = content; });
+  }
 })();""",
         null,
     )

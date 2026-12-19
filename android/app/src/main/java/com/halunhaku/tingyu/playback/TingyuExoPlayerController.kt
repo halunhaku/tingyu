@@ -217,8 +217,8 @@ class TingyuExoPlayerController(
             player.seekTo(0L)
             player.prepare()
         }
-        TingyuPlaybackService.start(appContext)
         player.play()
+        TingyuPlaybackService.start(appContext)
         _state.update { it.copy(isPlaying = true, error = null) }
         startProgressTicker()
         schedulePersist()
@@ -480,8 +480,8 @@ class TingyuExoPlayerController(
         player.setMediaItem(item, position)
         player.prepare()
         if (playWhenReady) {
-            TingyuPlaybackService.start(appContext)
             player.play()
+            TingyuPlaybackService.start(appContext)
         } else {
             player.pause()
         }

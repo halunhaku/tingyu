@@ -1,14 +1,19 @@
 package com.halunhaku.tingyu
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.prefs.ThemeMode
@@ -17,9 +22,15 @@ import com.halunhaku.tingyu.ui.theme.TingyuTheme
 
 class MainActivity : ComponentActivity() {
 
+    /** Non-blocking: denial only hides the media notification, playback works. */
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* result intentionally ignored */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestNotificationPermissionOnce()
 
         val container = (application as TingyuApplication).container
         setContent {
@@ -35,6 +46,30 @@ class MainActivity : ComponentActivity() {
                 TingyuApp(container)
             }
         }
+    }
+
+    /**
+     * Android 13+ needs POST_NOTIFICATIONS for the media notification and lock
+     * screen controls. Ask politely once; playback never depends on the answer.
+     */
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val prefs = getSharedPreferences(PERMISSIONS_PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
+        runCatching {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private companion object {
+        const val PERMISSIONS_PREFS = "tingyu_permissions"
+        const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
     }
 }
 

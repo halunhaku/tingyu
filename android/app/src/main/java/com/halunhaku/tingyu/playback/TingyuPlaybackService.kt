@@ -9,8 +9,11 @@ import androidx.media3.common.C
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.core.content.ContextCompat
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.halunhaku.tingyu.R
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
@@ -116,16 +119,33 @@ class TingyuPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Explicit provider so the notification channel and small icon are
+        // always created/configured for the media notification.
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider(this).apply {
+                setSmallIcon(R.drawable.ic_launcher_monochrome)
+            },
+        )
         val components = PlaybackPlayerHolder.ensure(applicationContext)
         val builder = MediaSession.Builder(this, components.player)
         contentPendingIntent()?.let { builder.setSessionActivity(it) }
-        mediaSession = builder.build()
+        val session = builder.build()
+        mediaSession = session
+        // Media3 only attaches its MediaNotificationManager (and starts the
+        // foreground notification) to sessions added to the service. Without
+        // this call the service was started with startForegroundService() but
+        // never entered the foreground and was killed after ~30 seconds.
+        addSession(session)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
-        mediaSession?.release()
+        val session = mediaSession
+        if (session != null) {
+            removeSession(session)
+            session.release()
+        }
         mediaSession = null
         super.onDestroy()
     }
@@ -157,11 +177,24 @@ class TingyuPlaybackService : MediaSessionService() {
          */
         fun start(context: Context) {
             val appContext = context.applicationContext
+            val intent = Intent(appContext, TingyuPlaybackService::class.java)
             try {
-                appContext.startForegroundService(Intent(appContext, TingyuPlaybackService::class.java))
+                // A plain startService() avoids the 5s/30s foreground-start
+                // timeout when streaming takes a while or playback is paused.
+                // Media3's MediaNotificationManager promotes the service with
+                // startForeground() automatically once the player is playing.
+                appContext.startService(intent)
+            } catch (_: IllegalStateException) {
+                // Android 8+ background start restriction: fall back to a
+                // foreground start, which Media3 still manages end-to-end.
+                try {
+                    ContextCompat.startForegroundService(appContext, intent)
+                } catch (_: RuntimeException) {
+                    // ForegroundServiceStartNotAllowedException (or similar)
+                    // when started from the background; playback stays usable.
+                }
             } catch (_: RuntimeException) {
-                // ForegroundServiceStartNotAllowedException (or similar) when
-                // started from the background; playback stays functional.
+                // Playback stays functional without the service.
             }
         }
     }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
@@ -54,12 +55,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -101,6 +105,9 @@ import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuSpace
 import com.halunhaku.tingyu.ui.theme.TingyuType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -160,7 +167,7 @@ fun AddSourceChooserSheet(
             TingyuActionRow(
                 icon = Icons.Filled.CloudQueue,
                 label = "夸克网盘",
-                supportingText = "网页登录、扫码或导入 Cookie，再选择网盘音乐目录",
+                supportingText = "夸克 App 一键授权、短信登录或导入 Cookie，再选择音乐目录",
                 tint = colors.accent,
                 onClick = onQuark,
             )
@@ -659,7 +666,7 @@ private fun QuarkLoginStep(
     var method by remember { mutableIntStateOf(0) }
     Column(modifier = Modifier.fillMaxSize()) {
         TingyuSegmentedTabs(
-            tabs = listOf("网页登录", "Cookie", "扫码"),
+            tabs = listOf("夸克 App 登录", "短信登录", "Cookie"),
             selectedIndex = method,
             onSelected = { method = it },
             modifier = Modifier
@@ -672,23 +679,34 @@ private fun QuarkLoginStep(
                 .weight(1f),
         ) {
             when (method) {
-                0 -> QuarkWebViewLogin(container = container, onLoggedIn = onLoggedIn)
-                1 -> QuarkCookieLogin(container = container, onLoggedIn = onLoggedIn)
-                else -> QuarkQrLogin(container = container, onLoggedIn = onLoggedIn)
+                0 -> QuarkAppLogin(container = container, onLoggedIn = onLoggedIn)
+                1 -> QuarkWebViewLogin(container = container, onLoggedIn = onLoggedIn)
+                else -> QuarkCookieLogin(container = container, onLoggedIn = onLoggedIn)
             }
         }
     }
 }
 
+/**
+ * Preferred Quark login tab: obtains a QR login session, offers a one-tap
+ * handoff to the installed Quark app (which opens its in-app confirmation
+ * page directly), and keeps the QR code + gallery save as a fallback for
+ * two-device or app-less users.
+ */
 @Composable
-private fun QuarkQrLogin(
+private fun QuarkAppLogin(
     container: AppContainer,
     onLoggedIn: (cookie: String, accountName: String?) -> Unit,
 ) {
     val colors = LocalTingyuColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var refreshKey by remember { mutableIntStateOf(0) }
+    var pollTrigger by remember { mutableIntStateOf(0) }
+    var quarkPackage by remember {
+        mutableStateOf(runCatching { findInstalledQuarkPackage(context) }.getOrNull())
+    }
     var starting by remember { mutableStateOf(true) }
     var session by remember { mutableStateOf<QuarkQrSession?>(null) }
     var startError by remember { mutableStateOf<String?>(null) }
@@ -696,6 +714,21 @@ private fun QuarkQrLogin(
     var savingQr by remember { mutableStateOf(false) }
     var saveNotice by remember { mutableStateOf<String?>(null) }
     var saveNoticeIsError by remember { mutableStateOf(false) }
+    var openError by remember { mutableStateOf<String?>(null) }
+    val latestSession by rememberUpdatedState(session)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                quarkPackage = runCatching { findInstalledQuarkPackage(context) }.getOrNull()
+                // Returning from the Quark app after confirming login: poll
+                // immediately instead of waiting for the next 2s tick.
+                if (latestSession != null) pollTrigger += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(refreshKey) {
         starting = true
@@ -704,6 +737,7 @@ private fun QuarkQrLogin(
         status = QrStatus.Waiting
         saveNotice = null
         saveNoticeIsError = false
+        openError = null
         container.sourceCoordinator.startQuarkQrLogin()
             .onSuccess { session = it }
             .onFailure {
@@ -712,9 +746,8 @@ private fun QuarkQrLogin(
         starting = false
     }
 
-    LaunchedEffect(session?.token) {
+    LaunchedEffect(session?.token, pollTrigger) {
         val token = session?.token ?: return@LaunchedEffect
-        status = QrStatus.Waiting
         try {
             while (true) {
                 when (val result = container.sourceCoordinator.pollQuarkQrLogin(token)) {
@@ -765,11 +798,12 @@ private fun QuarkQrLogin(
             .padding(horizontal = TingyuSpace.Space20),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(TingyuSpace.Space24))
+        Spacer(Modifier.height(TingyuSpace.Space16))
         val currentError = startError
         when {
             starting -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(TingyuSpace.Space12))
                     CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
                     Spacer(Modifier.height(TingyuSpace.Space12))
                     Text(
@@ -800,38 +834,133 @@ private fun QuarkQrLogin(
                 }
             }
 
-            qrImage != null -> {
-                Box(
-                    modifier = Modifier
-                        .size(qrSize + 24.dp)
-                        .clip(RoundedCornerShape(TingyuRadii.LG))
-                        .background(Color.White)
-                        .padding(12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        bitmap = qrImage,
-                        contentDescription = "夸克网盘登录二维码",
-                        modifier = Modifier.size(qrSize),
-                        contentScale = ContentScale.Fit,
+            else -> {
+                val installedPackage = quarkPackage
+                val qrContent = session?.qrContent
+                if (installedPackage != null) {
+                    QuarkPrimaryButton(
+                        label = "打开夸克 App 确认登录",
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        enabled = qrContent != null && status !is QrStatus.Confirmed,
+                        onClick = {
+                            val content = qrContent ?: return@QuarkPrimaryButton
+                            openError = null
+                            val opened = openQuarkAppLogin(context, content, installedPackage)
+                            if (!opened) {
+                                openError = "未能打开夸克 App，请使用下方二维码扫码登录"
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(TingyuSpace.Space8))
+                    Text(
+                        text = "点击后在夸克内点「确认登录」，再切回听屿即可自动完成",
+                        style = TingyuType.Small,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                } else {
+                    Text(
+                        text = "未检测到夸克 App，可使用下方二维码或切到「短信登录」",
+                        style = TingyuType.Small,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
                     )
                 }
-                Spacer(Modifier.height(TingyuSpace.Space12))
-                val statusText = when (val s = status) {
-                    QrStatus.Waiting -> "请使用夸克 App 扫码登录"
-                    QrStatus.Scanned -> "已扫码，请在手机上确认登录"
-                    QrStatus.Confirmed -> "登录成功，正在进入下一步…"
-                    QrStatus.Expired -> "二维码已过期，请刷新后重试"
-                    is QrStatus.Error -> s.message
+                val openFailure = openError
+                if (!openFailure.isNullOrBlank()) {
+                    Spacer(Modifier.height(TingyuSpace.Space8))
+                    Text(
+                        text = openFailure,
+                        style = TingyuType.Small,
+                        color = colors.danger,
+                        textAlign = TextAlign.Center,
+                    )
                 }
-                val needsRetry = status is QrStatus.Expired || status is QrStatus.Error
-                Text(
-                    text = statusText,
-                    style = TingyuType.Body,
-                    color = if (needsRetry) colors.danger else colors.textSecondary,
-                    textAlign = TextAlign.Center,
-                )
-                if (needsRetry) {
+                Spacer(Modifier.height(TingyuSpace.Space16))
+                if (qrImage != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(qrSize + 24.dp)
+                            .clip(RoundedCornerShape(TingyuRadii.LG))
+                            .background(Color.White)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = qrImage,
+                            contentDescription = "夸克网盘登录二维码",
+                            modifier = Modifier.size(qrSize),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Spacer(Modifier.height(TingyuSpace.Space12))
+                    val statusText = when (val s = status) {
+                        QrStatus.Waiting -> "请使用夸克 App 扫码登录，或点击上方按钮直接确认"
+                        QrStatus.Scanned -> "已扫码，请在手机上确认登录"
+                        QrStatus.Confirmed -> "登录成功，正在进入下一步…"
+                        QrStatus.Expired -> "二维码已过期，请刷新后重试"
+                        is QrStatus.Error -> s.message
+                    }
+                    val needsRetry = status is QrStatus.Expired || status is QrStatus.Error
+                    Text(
+                        text = statusText,
+                        style = TingyuType.Body,
+                        color = if (needsRetry) colors.danger else colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (status !is QrStatus.Confirmed) {
+                        Spacer(Modifier.height(TingyuSpace.Space12))
+                        TingyuChipButton(
+                            label = "刷新二维码",
+                            icon = Icons.Filled.Refresh,
+                            filled = needsRetry,
+                            onClick = { refreshKey += 1 },
+                        )
+                        Spacer(Modifier.height(TingyuSpace.Space8))
+                        TingyuChipButton(
+                            label = if (savingQr) "保存中…" else "保存二维码到相册",
+                            icon = Icons.Filled.Download,
+                            enabled = !savingQr,
+                            onClick = {
+                                val content = session?.qrContent ?: return@TingyuChipButton
+                                savingQr = true
+                                saveNotice = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        saveQuarkQrToGallery(context, content)
+                                    }
+                                    savingQr = false
+                                    result
+                                        .onSuccess { message ->
+                                            saveNoticeIsError = false
+                                            saveNotice = message
+                                        }
+                                        .onFailure { error ->
+                                            saveNoticeIsError = true
+                                            saveNotice = error.message
+                                                ?.takeIf { message -> message.isNotBlank() }
+                                                ?: "保存失败，请重试"
+                                        }
+                                }
+                            },
+                        )
+                        val notice = saveNotice
+                        if (!notice.isNullOrBlank()) {
+                            Spacer(Modifier.height(TingyuSpace.Space8))
+                            Text(
+                                text = notice,
+                                style = TingyuType.Small,
+                                color = if (saveNoticeIsError) colors.danger else colors.success,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "未获取到二维码，请重试。",
+                        style = TingyuType.Body,
+                        color = colors.textSecondary,
+                    )
                     Spacer(Modifier.height(TingyuSpace.Space12))
                     TingyuChipButton(
                         label = "刷新二维码",
@@ -840,61 +969,6 @@ private fun QuarkQrLogin(
                         onClick = { refreshKey += 1 },
                     )
                 }
-                if (status !is QrStatus.Confirmed) {
-                    Spacer(Modifier.height(TingyuSpace.Space12))
-                    TingyuChipButton(
-                        label = if (savingQr) "保存中…" else "保存二维码到相册",
-                        icon = Icons.Filled.Download,
-                        enabled = !savingQr,
-                        onClick = {
-                            val content = session?.qrContent ?: return@TingyuChipButton
-                            savingQr = true
-                            saveNotice = null
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    saveQuarkQrToGallery(context, content)
-                                }
-                                savingQr = false
-                                result
-                                    .onSuccess { message ->
-                                        saveNoticeIsError = false
-                                        saveNotice = message
-                                    }
-                                    .onFailure { error ->
-                                        saveNoticeIsError = true
-                                        saveNotice = error.message
-                                            ?.takeIf { message -> message.isNotBlank() }
-                                            ?: "保存失败，请重试"
-                                    }
-                            }
-                        },
-                    )
-                    val notice = saveNotice
-                    if (!notice.isNullOrBlank()) {
-                        Spacer(Modifier.height(TingyuSpace.Space8))
-                        Text(
-                            text = notice,
-                            style = TingyuType.Small,
-                            color = if (saveNoticeIsError) colors.danger else colors.success,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-
-            else -> {
-                Text(
-                    text = "未获取到二维码，请重试。",
-                    style = TingyuType.Body,
-                    color = colors.textSecondary,
-                )
-                Spacer(Modifier.height(TingyuSpace.Space12))
-                TingyuChipButton(
-                    label = "刷新二维码",
-                    icon = Icons.Filled.Refresh,
-                    filled = true,
-                    onClick = { refreshKey += 1 },
-                )
             }
         }
         Spacer(Modifier.height(TingyuSpace.Space16))
@@ -904,7 +978,50 @@ private fun QuarkQrLogin(
             color = colors.textTertiary,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(TingyuSpace.Space16))
+        Spacer(Modifier.height(TingyuSpace.Space24))
+    }
+}
+
+/** Full-width 52dp accent primary action used by the Quark app handoff. */
+@Composable
+private fun QuarkPrimaryButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = LocalTingyuColors.current
+    val shape = RoundedCornerShape(TingyuRadii.Full)
+    val background = if (enabled) colors.accent else colors.surfaceSunken
+    val contentColor = if (enabled) colors.onAccent else colors.textDisabled
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(shape)
+            .background(background)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = TingyuSpace.Space16),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(TingyuSpace.Space8))
+            Text(
+                text = label,
+                style = TingyuType.Label,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 

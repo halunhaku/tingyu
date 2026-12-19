@@ -365,6 +365,9 @@ fun SettingsScreen(
                         value = "听屿 · 安卓客户端：本地文件夹、WebDAV 与夸克网盘音乐库的一体化播放与管理。",
                     )
                 }
+                // Extra breathing room so the last card never sits flush
+                // against the bottom bar / gesture area.
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
