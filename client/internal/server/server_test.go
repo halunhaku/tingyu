@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +20,7 @@ import (
 	"time"
 
 	"github.com/halunhaku/tingyu/client/internal/library"
+	"github.com/halunhaku/tingyu/client/internal/metadata"
 	"github.com/halunhaku/tingyu/client/internal/sourcemock"
 	"github.com/halunhaku/tingyu/client/internal/sources"
 )
@@ -1200,4 +1204,269 @@ func TestWebUIStaticAndAuthIsolation(t *testing.T) {
 	// arbitrary non-static paths still need auth.
 	resp, data = doRequest(t, env, http.MethodGet, "/unknown-page", "", "")
 	expectError(t, resp, data, http.StatusUnauthorized, errUnauthorized)
+}
+
+// --- Multi-source enrich & manual metadata editing ---------------------
+
+type stubSearcher struct {
+	name  string
+	hitFn func(metadata.SearchQuery) metadata.Candidate
+}
+
+func (s *stubSearcher) Name() string { return s.name }
+
+func (s *stubSearcher) Search(_ context.Context, query metadata.SearchQuery, _ int) ([]metadata.Candidate, error) {
+	if s.hitFn == nil {
+		return nil, nil
+	}
+	hit := s.hitFn(query)
+	if hit.Title == "" {
+		return nil, nil
+	}
+	if hit.Provider == "" {
+		hit.Provider = s.name
+	}
+	return []metadata.Candidate{hit}, nil
+}
+
+type stubLyricsProvider struct {
+	name string
+	text string
+}
+
+func (p *stubLyricsProvider) Name() string { return p.name }
+
+func (p *stubLyricsProvider) Lyrics(context.Context, metadata.LyricsQuery, *metadata.Candidate) (string, error) {
+	return p.text, nil
+}
+
+func testCoverServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 12, 12))
+	for y := 0; y < 12; y++ {
+		for x := 0; x < 12; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 220, G: 60, B: 80, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func installStubEnricher(env *testEnv, coverURL string, lyrics string) {
+	enricher := env.srv.enricher
+	enricher.Primary = &stubSearcher{
+		name: "qqmusic",
+		hitFn: func(query metadata.SearchQuery) metadata.Candidate {
+			return metadata.Candidate{
+				Title:    query.Title,
+				Artist:   "周杰伦",
+				Album:    "叶惠美",
+				CoverURL: coverURL,
+			}
+		},
+	}
+	enricher.Fallback = nil
+	enricher.Lyrics = &stubLyricsProvider{name: "lrclib", text: lyrics}
+	enricher.FallbackLyrics = nil
+	enricher.Cover = nil
+	enricher.MoreLyrics = nil
+	enricher.SetAI(nil)
+}
+
+func TestMultiSourceEnrichTrackWithoutAI(t *testing.T) {
+	env := newTestEnv(t)
+	media := createTestMedia(t)
+	_, _ = scanTestLibrary(t, env, media)
+	tracks := tracksByTitle(t, env)
+	trackB := tracks[media.wavTitle]
+
+	// A remote-style row: placeholder tags, no cover and no lyrics.
+	resp, data := doRequest(t, env, http.MethodPatch, "/api/v1/tracks/"+url.PathEscape(trackB.ID), env.token,
+		`{"artist":"未知艺术家","album":"未知专辑"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch placeholders status=%d body=%s", resp.StatusCode, data)
+	}
+
+	coverSrv := testCoverServer(t)
+	installStubEnricher(env, coverSrv.URL+"/cover.png", "[00:01.00]多源歌词")
+
+	// Default AI settings are disabled: the endpoint must work without AI.
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/tracks/"+url.PathEscape(trackB.ID)+"/enrich", env.token, `{}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enrich status=%d body=%s", resp.StatusCode, data)
+	}
+	var body struct {
+		Track  trackJSON        `json:"track"`
+		Result enrichResultJSON `json:"result"`
+	}
+	decodeJSON(t, data, &body)
+	if !body.Result.Changed || body.Result.Offline || body.Result.Skipped {
+		t.Fatalf("unexpected result: %+v", body.Result)
+	}
+	if body.Result.Fields.Artist != "周杰伦" || body.Result.Fields.Album != "叶惠美" ||
+		body.Result.Fields.Lyrics != "[00:01.00]多源歌词" || body.Result.Fields.CoverArtPath == "" {
+		t.Fatalf("unexpected fields: %+v", body.Result.Fields)
+	}
+	if len(body.Result.Sources) == 0 || body.Result.Sources[0] != "qqmusic" {
+		t.Fatalf("sources = %v", body.Result.Sources)
+	}
+	if body.Track.Artist != "周杰伦" || body.Track.Album != "叶惠美" ||
+		body.Track.Lyrics != "[00:01.00]多源歌词" || body.Track.CoverArtPath == "" ||
+		body.Track.CoverArtURL != coverSrv.URL+"/cover.png" {
+		t.Fatalf("updated track = %+v", body.Track)
+	}
+	resp, data = doRequest(t, env, http.MethodGet, "/api/v1/tracks/"+url.PathEscape(trackB.ID)+"/cover", env.token, "")
+	if resp.StatusCode != http.StatusOK || len(data) == 0 {
+		t.Fatalf("cover after enrich status=%d len=%d body=%s", resp.StatusCode, len(data), data)
+	}
+}
+
+func TestMultiSourceEnrichBatchJob(t *testing.T) {
+	env := newTestEnv(t)
+	media := createTestMedia(t)
+	sourceID, _ := scanTestLibrary(t, env, media)
+	tracks := tracksByTitle(t, env)
+	for _, title := range []string{media.flacTitle, media.wavTitle} {
+		id := tracks[title].ID
+		resp, data := doRequest(t, env, http.MethodPatch, "/api/v1/tracks/"+url.PathEscape(id), env.token,
+			`{"artist":"未知艺术家","album":"未知专辑"}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch %s status=%d body=%s", title, resp.StatusCode, data)
+		}
+	}
+
+	// Negative limit is rejected.
+	resp, data := doRequest(t, env, http.MethodPost, "/api/v1/enrich/batch", env.token, `{"limit":-1}`)
+	expectError(t, resp, data, http.StatusBadRequest, errValidation)
+
+	// A queued enrich_batch job blocks a second request.
+	blocker, reqErr := env.srv.jobs.create("enrich_batch", nil)
+	if reqErr != nil {
+		t.Fatalf("create blocker: %+v", reqErr)
+	}
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/enrich/batch", env.token, `{}`)
+	expectError(t, resp, data, http.StatusConflict, errJobConflict)
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(blocker.id)+"/cancel", env.token, "")
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("cancel blocker status=%d body=%s", resp.StatusCode, data)
+	}
+
+	coverSrv := testCoverServer(t)
+	installStubEnricher(env, coverSrv.URL+"/cover.png", "[00:01.00]批量歌词")
+
+	body := fmt.Sprintf(`{"limit":0,"source_id":%q}`, sourceID)
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/enrich/batch", env.token, body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("enrich batch status=%d body=%s", resp.StatusCode, data)
+	}
+	var started struct {
+		Job testJob `json:"job"`
+	}
+	decodeJSON(t, data, &started)
+	if started.Job.Type != "enrich_batch" || started.Job.ID == "" || started.Job.Status != jobQueued {
+		t.Fatalf("unexpected start job: %+v", started.Job)
+	}
+	finished := pollJob(t, env, started.Job.ID)
+	if finished.Status != jobSucceeded {
+		t.Fatalf("batch status=%q error=%+v result=%s", finished.Status, finished.Error, string(finished.Result))
+	}
+	if finished.Progress.Total != 2 || finished.Progress.Done != 2 {
+		t.Fatalf("progress = %+v", finished.Progress)
+	}
+	var result enrichBatchResultJSON
+	if err := json.Unmarshal(finished.Result, &result); err != nil {
+		t.Fatalf("batch result: %v (%s)", err, string(finished.Result))
+	}
+	if result.Total != 2 || result.Attempted != 2 || result.Changed != 2 ||
+		result.Covers != 1 || result.Lyrics != 2 || result.Failed != 0 || result.Skipped != 0 {
+		t.Fatalf("unexpected batch result: %+v", result)
+	}
+	if !strings.Contains(result.Message, "共处理 2 首，补全 2 首") {
+		t.Fatalf("message = %q", result.Message)
+	}
+	after := tracksByTitle(t, env)
+	for _, title := range []string{media.flacTitle, media.wavTitle} {
+		track := after[title]
+		if track.Artist != "周杰伦" || track.Album != "叶惠美" {
+			t.Fatalf("track %s not enriched: %+v", title, track)
+		}
+	}
+	if after[media.wavTitle].CoverArtPath == "" {
+		t.Fatalf("missing cover was not fetched: %+v", after[media.wavTitle])
+	}
+}
+
+func TestPatchTrackMetadata(t *testing.T) {
+	env := newTestEnv(t)
+	media := createTestMedia(t)
+	_, _ = scanTestLibrary(t, env, media)
+	track := tracksByTitle(t, env)[media.flacTitle]
+	if track.CoverArtPath == "" {
+		t.Fatalf("fixture track has no embedded cover: %+v", track)
+	}
+	coverSrv := testCoverServer(t)
+	coverURL := coverSrv.URL + "/manual.png"
+	path := "/api/v1/tracks/" + url.PathEscape(track.ID)
+
+	resp, data := doRequest(t, env, http.MethodPatch, path, env.token,
+		fmt.Sprintf(`{"title":" 晴天 ","artist":"周杰伦","album":"叶惠美","cover_art_url":%q}`, coverURL))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch status=%d body=%s", resp.StatusCode, data)
+	}
+	var updated trackJSON
+	decodeJSON(t, data, &updated)
+	if updated.Title != "晴天" || updated.Artist != "周杰伦" || updated.Album != "叶惠美" {
+		t.Fatalf("patched metadata = %+v", updated)
+	}
+	if updated.CoverArtURL != coverURL || updated.CoverArtPath != "" {
+		t.Fatalf("cover fields = path %q url %q", updated.CoverArtPath, updated.CoverArtURL)
+	}
+
+	// The cover endpoint follows the external URL once the stale cached path is gone.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequest(http.MethodGet, env.http.URL+path+"/cover", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+env.token)
+	coverResp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = coverResp.Body.Close()
+	if coverResp.StatusCode != http.StatusFound || coverResp.Header.Get("Location") != coverURL {
+		t.Fatalf("cover redirect status=%d location=%q", coverResp.StatusCode, coverResp.Header.Get("Location"))
+	}
+
+	// Partial patch keeps the other fields; clearing the URL leaves an empty URL.
+	resp, data = doRequest(t, env, http.MethodPatch, path, env.token, `{"artist":"新歌手"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial patch status=%d body=%s", resp.StatusCode, data)
+	}
+	decodeJSON(t, data, &updated)
+	if updated.Artist != "新歌手" || updated.Title != "晴天" || updated.Album != "叶惠美" || updated.CoverArtURL != coverURL {
+		t.Fatalf("partial patch = %+v", updated)
+	}
+	resp, data = doRequest(t, env, http.MethodPatch, path, env.token, `{"cover_art_url":""}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear cover url status=%d body=%s", resp.StatusCode, data)
+	}
+	decodeJSON(t, data, &updated)
+	if updated.CoverArtURL != "" {
+		t.Fatalf("cover url not cleared: %q", updated.CoverArtURL)
+	}
+
+	resp, data = doRequest(t, env, http.MethodPatch, path, env.token, `{"title":"   "}`)
+	expectError(t, resp, data, http.StatusBadRequest, errValidation)
+	resp, data = doRequest(t, env, http.MethodPatch, "/api/v1/tracks/"+url.PathEscape("missing::/nope"), env.token, `{"artist":"x"}`)
+	expectError(t, resp, data, http.StatusNotFound, errTrackNotFound)
 }

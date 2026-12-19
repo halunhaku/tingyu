@@ -15,9 +15,9 @@
   };
 
   const JOB_STATUS_LABEL = { queued: '排队中', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
-  const JOB_TYPE_LABEL = { scan: '扫描来源', ai_enrich_batch: '批量 AI 补全' };
+  const JOB_TYPE_LABEL = { scan: '扫描来源', ai_enrich_batch: '批量 AI 补全', enrich_batch: '多源匹配曲库' };
   const TAB_TITLES = { overview: '概览', tracks: '曲库', albums: '专辑', artists: '艺术家', playlists: '歌单', sources: '来源', ai: 'AI 补全' };
-  const PROVIDER_LABELS = { qqmusic: 'QQ 音乐', netease: '网易云音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
+  const PROVIDER_LABELS = { qqmusic: 'QQ 音乐', netease: '网易云音乐', kugou: '酷狗音乐', itunes: 'iTunes', lrclib: 'LRCLIB', ai: 'AI' };
 
   const ICON = {
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
@@ -29,6 +29,7 @@
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     lyrics: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h14M5 12h10M5 17h7"/></svg>',
     spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l1.5 4.5L18 10l-4.5 1.5L12 16l-1.5-4.5L6 10l4.5-1.5L12 4z"/></svg>',
+    match: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l9-2v10"/><circle cx="6" cy="18" r="2.4"/><circle cx="15" cy="16" r="2.4"/><path d="M19 3l.7 2.1L22 6l-2.3.9L19 9l-.7-2.1L16 6l2.3-.9L19 3z"/></svg>',
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
     close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
@@ -133,6 +134,7 @@
     },
     ai: null,
     aiBatchJobId: null,
+    enrichBatchJobId: null,
     modal: null,
     qm: null,
   };
@@ -152,7 +154,11 @@
 
   function apiUrl(path) { return '/api/v1' + path; }
   function streamUrl(id) { return `/api/v1/tracks/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(state.token)}`; }
-  function coverUrl(id) { return `/api/v1/tracks/${encodeURIComponent(id)}/cover?token=${encodeURIComponent(state.token)}`; }
+  function coverUrl(id, version) {
+    let url = `/api/v1/tracks/${encodeURIComponent(id)}/cover?token=${encodeURIComponent(state.token)}`;
+    if (version) url += `&v=${encodeURIComponent(version)}`;
+    return url;
+  }
 
   async function api(path, options = {}) {
     const headers = {};
@@ -265,6 +271,7 @@
     state.playedTrackId = null;
     state.ai = null;
     state.aiBatchJobId = null;
+    state.enrichBatchJobId = null;
     state.prevActiveJobs = undefined;
     trackCache.clear();
     closeModal();
@@ -338,6 +345,11 @@
       const r = job.result;
       const summary = r.message || `识别 ${r.recognized || 0} / ${r.total || 0} 首，写入 ${r.changed || 0} 首`;
       resultHTML = `<div class="job-result"><div class="job-result-line">${esc(summary)}</div></div>`;
+    } else if (job.result && job.type === 'enrich_batch' && (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled')) {
+      const r = job.result;
+      const summary = r.message || `共处理 ${r.attempted ?? r.total ?? 0} 首，补全 ${r.changed || 0} 首（封面 ${r.covers || 0} / 歌词 ${r.lyrics || 0}）`;
+      const detail = `尝试 ${r.attempted ?? 0} / ${r.total ?? 0} 首 · 跳过 ${r.skipped || 0} · 离线 ${r.offline || 0} · 失败 ${r.failed || 0}`;
+      resultHTML = `<div class="job-result"><div class="job-result-line">${esc(summary)}</div><div class="job-result-line job-result-detail">${esc(detail)}</div></div>`;
     }
     const current = active && progress.current ? `<div class="job-current">当前：${esc(progress.current)}</div>` : '';
     const error = job.error ? `<div class="job-error">${esc(job.error.message || job.error.code)}</div>` : '';
@@ -363,6 +375,16 @@
     el.innerHTML = state.jobs.map(renderJobCard).join('');
   }
 
+  function renderEnrichBatch() {
+    const el = $('#tracks-enrich-status');
+    if (!el) return;
+    let job = null;
+    if (state.enrichBatchJobId) job = state.jobs.find((j) => j.id === state.enrichBatchJobId) || null;
+    if (!job) job = state.jobs.find((j) => j.type === 'enrich_batch') || null;
+    if (!job) { el.innerHTML = ''; return; }
+    el.innerHTML = renderJobCard(job);
+  }
+
   function renderAIBatch() {
     const el = $('#ai-batch-status');
     if (!el) return;
@@ -383,6 +405,7 @@
       state.jobs = data.items || [];
       renderJobs();
       renderAIBatch();
+      renderEnrichBatch();
       const active = state.jobs.filter(isJobActive).length;
       if (state.prevActiveJobs !== undefined && state.prevActiveJobs !== active) {
         await refreshInfo();
@@ -458,6 +481,7 @@
       await pollJobs();
     } else if (tab === 'tracks') {
       if (!state.sources.length) await refreshSources(true);
+      renderEnrichBatch();
       await loadTracks();
     } else if (tab === 'albums') {
       resetAlbumsView();
@@ -1090,17 +1114,24 @@
     return tracks.map((track, index) => {
       const active = !!currentId && track.id === currentId;
       const playing = active && !audio.paused;
+      const coverVersion = track.cover_art_path || track.cover_art_url || '';
+      const hasCover = !!(track.cover_art_path || track.cover_art_url);
       return `<div class="track-row${active ? ' is-current' : ''}" data-track-id="${esc(track.id)}" data-index="${index}" data-list="${listName}">
         <button class="track-play" type="button" data-action="play-track" title="播放" aria-label="播放">${playing ? ICON.pause : ICON.play}</button>
         <div class="track-main">
-          <div class="track-title">${esc(track.title || '未知标题')}</div>
-          <div class="track-sub">${esc(track.artist || '未知艺术家')} · ${esc(track.album || '未知专辑')}</div>
+          <div class="track-cover">${hasCover ? `<img data-cover="1" src="${esc(coverUrl(track.id, coverVersion))}" alt="" loading="lazy">` : ICON.music}</div>
+          <div class="track-text">
+            <div class="track-title">${esc(track.title || '未知标题')}</div>
+            <div class="track-sub">${esc(track.artist || '未知艺术家')} · ${esc(track.album || '未知专辑')}</div>
+          </div>
         </div>
         <div class="track-tags">${esc(formatTrackMeta(track))}</div>
         <div class="track-duration">${track.duration_ms ? fmtDuration(track.duration_ms) : '--:--'}</div>
         <div class="track-actions">
           <button class="icon-btn${track.is_favorite ? ' fav-on' : ''}" type="button" data-action="toggle-favorite" title="${track.is_favorite ? '取消收藏' : '收藏'}">${track.is_favorite ? ICON.heartFilled : ICON.heart}</button>
           ${removable ? '' : `<button class="icon-btn" type="button" data-action="add-to-playlist" title="加入歌单">${ICON.plus}</button>`}
+          ${removable ? '' : `<button class="icon-btn" type="button" data-action="multi-enrich-track" title="多源匹配歌曲信息（免 AI）">${ICON.match}</button>`}
+          ${removable ? '' : `<button class="icon-btn" type="button" data-action="edit-track-meta" title="编辑歌曲信息">${ICON.edit}</button>`}
           ${removable ? '' : `<button class="icon-btn" type="button" data-action="enrich-track" title="AI 补全">${ICON.spark}</button>`}
           <button class="icon-btn" type="button" data-action="open-lyrics" title="歌词">${ICON.lyrics}</button>
           ${removable ? `<button class="icon-btn" type="button" data-action="remove-playlist-track" data-position="${index}" title="移出歌单">${ICON.trash}</button>` : ''}
@@ -1263,6 +1294,168 @@
     });
   }
 
+  function applyTrackUpdate(updated) {
+    if (!updated || !updated.id) return;
+    const merge = (list) => {
+      if (!Array.isArray(list)) return;
+      const idx = list.findIndex((t) => t && t.id === updated.id);
+      if (idx >= 0) list[idx] = { ...list[idx], ...updated };
+    };
+    merge(state.tracks && state.tracks.items);
+    merge(state.albumDetail && state.albumDetail.tracks);
+    merge(state.artistDetail && state.artistDetail.tracks);
+    merge(state.playlistDetail && state.playlistDetail.tracks);
+    trackCache.set(updated.id, updated);
+    if (state.currentTrack && state.currentTrack.id === updated.id) {
+      state.currentTrack = { ...state.currentTrack, ...updated };
+      trackCache.set(updated.id, state.currentTrack);
+      updatePlayerUI();
+      markActiveTrack();
+    }
+  }
+
+  function enrichSourceLabel(sources) {
+    if (!Array.isArray(sources) || !sources.length) return '';
+    return sources.map((s) => PROVIDER_LABELS[s] || s).join(' / ');
+  }
+
+  function toastEnrichOutcome(result) {
+    const fields = result.fields || {};
+    const labels = [];
+    if (fields.title) labels.push(`歌名「${fields.title}」`);
+    if (fields.artist) labels.push(`歌手「${fields.artist}」`);
+    if (fields.album) labels.push(`专辑「${fields.album}」`);
+    if (fields.lyrics) labels.push('歌词');
+    if (fields.cover_art_path || fields.cover_art_url) labels.push('封面');
+    const sourceLabel = enrichSourceLabel(result.sources);
+    if (result.changed) {
+      const detail = labels.length ? labels.join('、') : '歌曲信息';
+      toast(`已补全 ${detail}${sourceLabel ? `（来源：${sourceLabel}）` : ''}`, 'success');
+      return true;
+    }
+    if (result.offline) {
+      toast('网络不可达，暂时无法匹配歌曲信息，已保留现有内容', 'info');
+    } else {
+      toast(result.message || '未找到可补全的字段', 'info');
+    }
+    return false;
+  }
+
+  async function enrichTrackMulti(btn, track, overrides) {
+    if (!track) return null;
+    if (btn) btn.disabled = true;
+    toast(`正在多源匹配：${track.title || '曲目'}…`, 'info');
+    try {
+      const data = await api(`/tracks/${encodeURIComponent(track.id)}/enrich`, { method: 'POST', body: overrides || {} });
+      if (data.track) applyTrackUpdate(data.track);
+      if (toastEnrichOutcome(data.result || {})) await reloadCurrentData();
+      return data;
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'error');
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openEditTrackModal(track) {
+    if (!track) return;
+    const modal = openModal({
+      title: '编辑歌曲信息',
+      body: `<div class="field"><label for="edit-track-title">歌名</label><input id="edit-track-title" type="text" value="${esc(track.title || '')}" autocomplete="off"></div>
+        <div class="field"><label for="edit-track-artist">歌手</label><input id="edit-track-artist" type="text" value="${esc(track.artist || '')}" autocomplete="off"></div>
+        <div class="field"><label for="edit-track-album">专辑</label><input id="edit-track-album" type="text" value="${esc(track.album || '')}" autocomplete="off"></div>
+        <div class="field"><label for="edit-track-cover">封面 URL</label><input id="edit-track-cover" type="url" value="${esc(track.cover_art_url || '')}" placeholder="https://..." autocomplete="off"></div>
+        <div class="hint">直接覆盖保存；可先用文件名整理歌名/歌手，再点「用当前填的歌名/歌手多源匹配」自动补全其余字段。</div>`,
+      footer: `<button class="btn" type="button" data-modal-close>取消</button><button class="btn" type="button" id="edit-track-match">用当前填的歌名/歌手多源匹配</button><button class="btn btn-primary" type="button" id="edit-track-save">保存</button>`,
+    });
+    const readValues = () => ({
+      title: modal.querySelector('#edit-track-title').value.trim(),
+      artist: modal.querySelector('#edit-track-artist').value.trim(),
+      album: modal.querySelector('#edit-track-album').value.trim(),
+      cover_art_url: modal.querySelector('#edit-track-cover').value.trim(),
+    });
+    const saveBtn = modal.querySelector('#edit-track-save');
+    const matchBtn = modal.querySelector('#edit-track-match');
+    const setBusy = (busy) => {
+      saveBtn.disabled = busy;
+      matchBtn.disabled = busy;
+      modal.querySelectorAll('input').forEach((input) => { input.disabled = busy; });
+    };
+    const patchValues = (values, id) => api(`/tracks/${encodeURIComponent(id)}`, { method: 'PATCH', body: values });
+
+    const save = async () => {
+      const values = readValues();
+      if (!values.title) { toast('歌名不能为空', 'error'); return; }
+      setBusy(true);
+      try {
+        const updated = await patchValues(values, track.id);
+        applyTrackUpdate(updated);
+        closeModal();
+        toast('歌曲信息已保存', 'success');
+        await reloadCurrentData();
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+        setBusy(false);
+      }
+    };
+    const match = async () => {
+      const values = readValues();
+      if (!values.title) { toast('歌名不能为空', 'error'); return; }
+      setBusy(true);
+      matchBtn.textContent = '正在匹配…';
+      try {
+        const saved = await patchValues(values, track.id);
+        applyTrackUpdate(saved);
+        const data = await api(`/tracks/${encodeURIComponent(track.id)}/enrich`, {
+          method: 'POST',
+          body: { title: values.title, artist: values.artist, album: values.album },
+        });
+        if (data.track) applyTrackUpdate(data.track);
+        const result = data.result || {};
+        if (result.changed) {
+          toastEnrichOutcome(result);
+        } else {
+          toast('歌曲信息已保存；未找到额外可补全的字段', 'info');
+        }
+        closeModal();
+        await reloadCurrentData();
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+        if (modal.isConnected) {
+          matchBtn.textContent = '用当前填的歌名/歌手多源匹配';
+          setBusy(false);
+        }
+      }
+    };
+    saveBtn.addEventListener('click', save);
+    matchBtn.addEventListener('click', match);
+    modal.querySelectorAll('input').forEach((input) => input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); save(); }
+    }));
+    const first = modal.querySelector('input');
+    if (first) { first.focus(); first.select(); }
+  }
+
+  async function startEnrichBatch(btn, sourceId) {
+    if (btn) btn.disabled = true;
+    try {
+      const body = { limit: 0 };
+      if (sourceId) body.source_id = sourceId;
+      const data = await api('/enrich/batch', { method: 'POST', body });
+      if (data && data.job && data.job.id) state.enrichBatchJobId = data.job.id;
+      toast('已启动「匹配歌曲信息」任务', 'success');
+      await pollJobs();
+      renderEnrichBatch();
+      const job = state.jobs.find((j) => j.id === state.enrichBatchJobId);
+      if (job && !isJobActive(job)) await onJobsSettled();
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function enrichTrack(btn, track) {
     if (!track) return;
     if (btn) btn.disabled = true;
@@ -1282,7 +1475,13 @@
         toast((data.result && data.result.message) || 'AI 未识别出可写入的字段', 'info');
       }
     } catch (err) {
-      if (err.status !== 401) toast(err.message, 'error');
+      if (err.status !== 401) {
+        if (err.code === 'ai_not_configured') {
+          toast('尚未配置 AI，可先用旁边的「匹配歌曲信息」免 AI 补全，或前往 AI 补全页配置 Key', 'info');
+        } else {
+          toast(err.message, 'error');
+        }
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1305,8 +1504,8 @@
 
   /* ---------------- Albums & artists ---------------- */
 
-  function coverBlock(coverTrackId, fallbackIcon) {
-    return `<div class="cover-art">${fallbackIcon}${coverTrackId ? `<img data-cover="1" src="${esc(coverUrl(coverTrackId))}" alt="" loading="lazy">` : ''}</div>`;
+  function coverBlock(coverTrackId, fallbackIcon, version = '') {
+    return `<div class="cover-art">${fallbackIcon}${coverTrackId ? `<img data-cover="1" src="${esc(coverUrl(coverTrackId, version))}" alt="" loading="lazy">` : ''}</div>`;
   }
 
   async function loadAlbums() {
@@ -1323,7 +1522,7 @@
       if (grid) {
         grid.innerHTML = state.albums.items.length
           ? state.albums.items.map((album, idx) => `<div class="album-card" data-action="open-album" data-album-index="${idx}">
-              ${coverBlock(album.cover_track_id, ICON.music)}
+              ${coverBlock(album.cover_track_id, ICON.music, album.cover_art_path)}
               <div class="album-name" title="${esc(album.name)}">${esc(album.name)}</div>
               <div class="album-sub">${esc(album.artist || '未知艺术家')}</div>
               <div class="album-meta">${album.year ? `${album.year} · ` : ''}${album.track_count} 首</div>
@@ -1382,7 +1581,7 @@
         grid.innerHTML = state.artists.items.length
           ? state.artists.items.map((artist, idx) => `<div class="artist-card" data-action="open-artist" data-artist-index="${idx}">
               <div class="interest-artist">
-                <div class="cover-art round">${ICON.artist}${artist.cover_track_id ? `<img data-cover="1" src="${esc(coverUrl(artist.cover_track_id))}" alt="" loading="lazy">` : ''}</div>
+                <div class="cover-art round">${ICON.artist}${artist.cover_track_id ? `<img data-cover="1" src="${esc(coverUrl(artist.cover_track_id, artist.cover_art_path))}" alt="" loading="lazy">` : ''}</div>
                 <div style="min-width:0">
                   <div class="album-name" title="${esc(artist.name)}">${esc(artist.name)}</div>
                   <div class="album-sub">${artist.album_count} 张专辑 · ${artist.track_count} 首</div>
@@ -1760,10 +1959,10 @@
     const coverEl = $('#player-cover');
     if (coverEl) {
       coverEl.innerHTML = '';
-      if (track.cover_art_path) {
+      if (track.cover_art_path || track.cover_art_url) {
         const img = document.createElement('img');
         img.alt = '';
-        img.src = coverUrl(track.id);
+        img.src = coverUrl(track.id, track.cover_art_path || track.cover_art_url);
         img.addEventListener('error', () => {
           coverEl.innerHTML = '';
           coverEl.textContent = '♪';
@@ -2184,6 +2383,19 @@
         if (row) await openAddToPlaylist(trackById(row.dataset.trackId));
         return;
       }
+      if (action === 'multi-enrich-track') {
+        const row = actionEl.closest('.track-row');
+        if (row) await enrichTrackMulti(actionEl, trackById(row.dataset.trackId));
+        return;
+      }
+      if (action === 'edit-track-meta') {
+        const row = actionEl.closest('.track-row');
+        if (row) {
+          const track = trackById(row.dataset.trackId);
+          if (track) openEditTrackModal(track);
+        }
+        return;
+      }
       if (action === 'enrich-track') {
         const row = actionEl.closest('.track-row');
         if (row) await enrichTrack(actionEl, trackById(row.dataset.trackId));
@@ -2307,6 +2519,8 @@
       await refreshSources(true);
     });
     $('#scan-all-btn').addEventListener('click', scanAll);
+    $('#overview-enrich-btn').addEventListener('click', (ev) => startEnrichBatch(ev.currentTarget, ''));
+    $('#tracks-enrich-btn').addEventListener('click', (ev) => startEnrichBatch(ev.currentTarget, state.trackQuery.source_id || ''));
 
     // Tracks toolbar
     const trackSearch = $('#track-search');

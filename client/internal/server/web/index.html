@@ -81,8 +81,9 @@
               <p>听屿服务端运行状态、曲库统计与后台任务</p>
             </div>
             <div class="page-actions">
+              <button id="overview-enrich-btn" class="btn btn-primary" type="button" title="免 AI，多源自动匹配缺少标签/封面/歌词的曲目">匹配歌曲信息</button>
+              <button id="scan-all-btn" class="btn" type="button">扫描全部来源</button>
               <button id="refresh-overview" class="btn btn-sm" type="button">刷新</button>
-              <button id="scan-all-btn" class="btn btn-primary" type="button">扫描全部来源</button>
             </div>
           </div>
           <div id="overview-stats" class="stat-grid"></div>
@@ -100,6 +101,9 @@
             <div>
               <h1>曲库</h1>
               <p id="tracks-summary">全部曲目</p>
+            </div>
+            <div class="page-actions">
+              <button id="tracks-enrich-btn" class="btn btn-primary" type="button" title="免 AI，多源自动匹配当前筛选范围内缺少标签/封面/歌词的曲目">匹配歌曲信息</button>
             </div>
           </div>
           <div class="toolbar">
@@ -121,6 +125,7 @@
             </select>
             <button id="track-order-btn" class="btn btn-sm" type="button" title="切换升降序">升序</button>
           </div>
+          <div id="tracks-enrich-status" class="batch-status"></div>
           <div id="tracks-list" class="track-list" data-list="tracks"></div>
           <div id="tracks-pager" class="pager"></div>
         </section>

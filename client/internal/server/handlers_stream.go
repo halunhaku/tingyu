@@ -37,6 +37,15 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(track.CoverArtPath)
 	if name == "" || !scan.IsCoverName(name) {
+		// Manual metadata edits replace a cached cover file with an external
+		// URL (clearing cover_art_path); follow it so /cover stays the single
+		// cover entry point for clients.
+		if target := strings.TrimSpace(track.CoverArtURL); target != "" {
+			if parsed, parseErr := url.Parse(target); parseErr == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+				http.Redirect(w, r, target, http.StatusFound)
+				return
+			}
+		}
 		writeError(w, r, http.StatusNotFound, errCoverNotFound, "曲目没有封面")
 		return
 	}

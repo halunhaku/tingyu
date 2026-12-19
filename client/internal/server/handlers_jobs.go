@@ -285,7 +285,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	jobType := strings.TrimSpace(r.URL.Query().Get("type"))
 	if jobType != "" {
 		switch jobType {
-		case "scan", "ai_enrich_batch":
+		case "scan", "ai_enrich_batch", "enrich_batch":
 		default:
 			writeError(w, r, http.StatusBadRequest, errValidation, "type 参数无效")
 			return

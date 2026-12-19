@@ -291,7 +291,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 任务 ID，`job-<...>` |
-| `type` | string | `scan`（单来源或全来源扫描）或 `ai_enrich_batch`（批量 AI 补全） |
+| `type` | string | `scan`（单来源或全来源扫描）、`ai_enrich_batch`（批量 AI 补全）或 `enrich_batch`（免 AI 多源批量匹配歌曲信息） |
 | `status` | string | `queued` / `running` / `succeeded` / `failed` / `cancelled` |
 | `created_at` | string | 创建时间，RFC3339 |
 | `started_at` | string \| null | 开始执行时间 |
@@ -358,6 +358,28 @@
 - `failed`：写入或识别过程中失败（非“未识别”）的曲目数。
 - `lyrics` / `covers`：本次写入新歌词 / 新封面的曲目数。
 - 任务被取消时 `status="cancelled"`，`result` 仍包含已处理部分的计数，`message` 说明“已停止；已写入的结果保留”。
+
+`type=enrich_batch` 的 `result`：
+
+```json
+{
+  "total": 191,
+  "attempted": 191,
+  "changed": 168,
+  "covers": 152,
+  "lyrics": 140,
+  "skipped": 20,
+  "failed": 0,
+  "offline": 3,
+  "message": "共处理 191 首，补全 168 首（封面 152 / 歌词 140）"
+}
+```
+
+- `total`：任务选中的待补全曲目数（`EnrichmentTargets` 过滤后，再按 `source_id`/`limit` 筛选）。
+- `attempted`：实际执行多源匹配的曲目数（取消时可能小于 `total`）。
+- `changed`：曲库实际发生变更的曲目数；`covers` / `lyrics`：本次写入新封面 / 新歌词的曲目数。
+- `skipped`：已尝试但未写入任何字段的曲目数；`failed`：写入或处理报错的曲目数；`offline`：上游网络不可达的曲目数（与 `skipped` 可同时发生）。
+- 任务被取消时 `status="cancelled"`，`result` 仍包含已处理部分的计数，`message` 说明“已停止……已写入的结果保留”。
 
 ### 2.7 EnrichResult（单首补全结果，对齐 `enrich.Result`）
 
@@ -502,6 +524,27 @@
 - 响应 `200`：完整 Track 对象（`lyrics` 为库中完整文本）。
 - 错误：`404 track_not_found`。
 
+#### `PATCH /api/v1/tracks/{id}`
+
+手动编辑歌曲元数据（允许覆盖已有的非空歌名/歌手/专辑/封面，区别于补全的最小写入语义）。
+
+请求体 JSON（字段均可选，仅更新传入的字段）：
+
+```json
+{
+  "title": "晴天",
+  "artist": "周杰伦",
+  "album": "叶惠美",
+  "cover_art_url": "https://example.com/cover.jpg"
+}
+```
+
+- `title` 传入时去除首尾空白后不能为空，否则返回 `400 validation_error`。
+- `artist` / `album` 传入空字符串可清空；未传字段保持原值。
+- `cover_art_url` 传入非空值时同步更新该字段并清空陈旧的 `cover_art_path`（让 `/tracks/{id}/cover` 跟随新 URL）；传入 `""` 时清空 `cover_art_url`（保留已有本地封面文件）。
+- 写回 SQLite 并递增曲库/行修订号；返回 `200`：更新后的完整 Track 对象。
+- 错误：`400 validation_error`、`404 track_not_found`、`403 read_only`。
+
 #### `GET /api/v1/albums`
 
 查询参数：`source_id`、`artist`（精确）、`favorite`（bool）、`q`（匹配专辑名或艺术家子串）、`limit`、`offset`。
@@ -595,7 +638,7 @@
 #### `GET /api/v1/tracks/{id}/cover`
 
 - 鉴权：`Authorization` 头或 `?token=<token>`。
-- 行为：读取 `track.cover_art_path` 对应的 `{TINGYU_DATA_DIR}/covers/<cover_art_path>` 文件并返回二进制。
+- 行为：读取 `track.cover_art_path` 对应的 `{TINGYU_DATA_DIR}/covers/<cover_art_path>` 文件并返回二进制；若 `cover_art_path` 为空而 `cover_art_url` 为合法的 http/https 地址（手动编辑元数据后），返回 `302 Found` 重定向到该 URL。
 - 响应 `200`：
   - `Content-Type`：按文件内容检测（`image/jpeg` / `image/png`）或扩展名。
   - `ETag`：基于封面内容或内容寻址文件名的强 ETag，例如 `"<cover_art_path>"`（形如 `"0a1b2c3d4e5f6071.jpg"`）。
@@ -1035,6 +1078,89 @@
 
 - 错误：`400 validation_error`、`422 ai_not_configured`、`409 job_conflict`、`403 read_only`。
 
+#### `POST /api/v1/tracks/{id}/enrich`
+
+免 AI 多源自动识别单首歌曲信息（QQ 音乐 / 网易云 / 酷狗 / iTunes / LRCLIB），同步执行并写回曲库（歌手/专辑/封面/歌词/缺失时长）。**不要求启用 AI 或配置 AI Key**；若 AI 已配置，仅作为找不到结果时的可选兜底。
+
+请求体（可省略或传空对象）：
+
+```json
+{
+  "title": "晴天",
+  "artist": "周杰伦",
+  "album": "叶惠美"
+}
+```
+
+- `title` / `artist` / `album` 均为可选搜索覆盖值（不传时使用曲目当前库中信息）；不会因传入而自动改写库中对应字段（改库请用 `PATCH /api/v1/tracks/{id}`）。
+- 行为：调用 `enrich.Service.EnrichTrack`，按 `metadata.Enricher` 流程搜索候选、下载封面到本地 `covers/` 目录并写回非空字段；上游失败不返回 5xx（呈现在 `result.offline` / `result.skipped`）。
+- 响应 `200`：
+
+```json
+{
+  "track": { /* 更新后的完整 Track（含 lyrics） */ },
+  "result": {
+    "track_id": "src-1734567890123456::/mnt/sda1/music/a.flac",
+    "title": "晴天",
+    "changed": true,
+    "offline": false,
+    "skipped": false,
+    "sources": ["qqmusic", "itunes"],
+    "fields": {
+      "title": "",
+      "artist": "周杰伦",
+      "album": "叶惠美",
+      "lyrics": "[00:00.00]...",
+      "cover_art_path": "0a1b2c3d4e5f6071.jpg",
+      "cover_art_url": "https://...",
+      "duration_ms": 0
+    },
+    "message": ""
+  }
+}
+```
+
+- 错误：`404 track_not_found`、`403 read_only`、`504 upstream_timeout`（整体超时 60 秒）、`503 library_unavailable`。
+
+#### `POST /api/v1/enrich/batch`
+
+启动免 AI 多源批量匹配曲库信息后台异步任务（不要求 AI 配置）。
+
+请求体（可省略）：
+
+```json
+{
+  "limit": 0,
+  "source_id": ""
+}
+```
+
+- `limit`：`<= 0` 表示处理全部待补全曲目；`> 0` 时最多处理该数量；负数返回 `400 validation_error`。
+- `source_id`：非空时仅处理该来源的曲目。
+- 选取范围：`library.EnrichmentTargets`（未知艺术家、未知专辑、夸克曲库、WebDAV 曲库、缺失/占位标签、缺封面、缺歌词、缺时长的曲目，按 `date_added, id` 稳定排序），再按 `source_id`/`limit` 过滤。
+- 逐首调用 `enrich.Service.EnrichTrack`（免 AI 多源匹配并写回），实时更新 `progress: {done, total, current}`；支持 `POST /api/v1/jobs/{id}/cancel` 取消（当前曲目完成后停止，已写入结果保留）。
+- 并发：若已有 `enrich_batch` 任务处于 `queued`/`running`，返回 `409 job_conflict`。
+- 响应 `202`：
+
+```json
+{
+  "job": {
+    "id": "job-1734567890123456789",
+    "type": "enrich_batch",
+    "status": "queued",
+    "created_at": "2026-12-19T06:30:00Z",
+    "started_at": null,
+    "finished_at": null,
+    "progress": {"done": 0, "total": 0, "current": ""},
+    "result": null,
+    "error": null
+  }
+}
+```
+
+- 结束后 `job.result` 见 2.6 的 `enrich_batch` 结构（`total/attempted/changed/covers/lyrics/skipped/failed/offline/message`）。
+- 错误：`400 validation_error`、`409 job_conflict`、`403 read_only`、`503 library_unavailable`。
+
 ### 3.8 音乐来源
 
 #### `GET /api/v1/sources`
@@ -1318,7 +1444,7 @@
 
 #### `GET /api/v1/jobs`
 
-查询参数：`status`（可选，过滤 `queued`/`running`/`succeeded`/`failed`/`cancelled`）、`type`（可选，过滤 `scan`/`ai_enrich_batch`）、`limit`（默认 50，范围 1..200）、`offset`。
+查询参数：`status`（可选，过滤 `queued`/`running`/`succeeded`/`failed`/`cancelled`）、`type`（可选，过滤 `scan`/`ai_enrich_batch`/`enrich_batch`）、`limit`（默认 50，范围 1..200）、`offset`。
 
 - 排序：`created_at` 降序（新任务在前），同时间按 `id` 降序。
 - 响应 `200`：
@@ -1355,7 +1481,7 @@
 
 ## 4. 实现映射与约束摘要（供 Wave 2 对照）
 
-1. **曲库读写全部走 `internal/library` 现有方法**：`TracksPage`/`CountTracks`、`AlbumsPage`/`CountAlbums`、`ArtistsPage`/`CountArtists`、`Track`、`Search` 查询、`RecordPlay`/`BackfillDuration`、`SetFavorite`、`Playlists`/`Playlist`/`CreatePlaylist`/`RenamePlaylist`/`DeletePlaylist`/`AddTracksToPlaylist`/`RemovePlaylistItem`/`MovePlaylistItem`、`ReplaceLyrics`、`Replace` 歌词写入、`SourceByFolder`/`UpsertSource`/`DeleteSource`/`ReferencedCovers`、`Counts`、`Sources`、`MergeScan`、`UpdateSourceSync`、`CountSourceTracks`、`EnrichmentTargets`/`ApplyEnrichment`/`ApplyEnrichmentUnchanged`。
+1. **曲库读写全部走 `internal/library` 现有方法**：`TracksPage`/`CountTracks`、`AlbumsPage`/`CountAlbums`、`ArtistsPage`/`CountArtists`、`Track`、`Search` 查询、`RecordPlay`/`BackfillDuration`、`SetFavorite`、`Playlists`/`Playlist`/`CreatePlaylist`/`RenamePlaylist`/`DeletePlaylist`/`AddTracksToPlaylist`/`RemovePlaylistItem`/`MovePlaylistItem`、`ReplaceLyrics`、`Replace` 歌词写入、`SourceByFolder`/`UpsertSource`/`DeleteSource`/`ReferencedCovers`、`Counts`、`Sources`、`MergeScan`、`UpdateSourceSync`、`CountSourceTracks`、`EnrichmentTargets`/`ApplyEnrichment`/`ApplyEnrichmentUnchanged`/`UpdateTrackMetadata`。
 2. **多来源凭据存储**：桌面端使用系统 Keychain；无头服务端用 `TINGYU_SECRET_KEY` 加密保存在 `TINGYU_DATA_DIR` 下的服务端存储中（实现可为独立凭据文件或附加表，不得写入日志或响应）。需要保存的凭据：WebDAV 密码（按来源 ID）、夸克 Cookie（按来源 ID）、AI 配置（含 API Key）。
 3. **数据库兼容**：服务端打开/创建 `TINGYU_DATA_DIR/library.sqlite`，使用与桌面端相同的 schema（`PRAGMA user_version = 2`）；首次运行若文件不存在，使用 `library.Create` 创建；不得创建第二套 schema。
 4. **媒体流**：本地/远端统一走 `/stream`，Range 单区间语义参照 `internal/rangesrv/rangesrv.go`（`parseRange`/`contentType`）；远端使用 `sources.Manager.Resolve` 获取 URI 与请求头，绝不向客户端透传远端凭据。

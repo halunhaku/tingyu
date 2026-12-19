@@ -265,12 +265,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/info", h(map[string]http.HandlerFunc{"GET": s.handleInfo}))
 
 	s.mux.HandleFunc("/api/v1/tracks", h(map[string]http.HandlerFunc{"GET": s.handleListTracks}))
-	s.mux.HandleFunc("/api/v1/tracks/{id}", h(map[string]http.HandlerFunc{"GET": s.handleTrackDetail}))
+	s.mux.HandleFunc("/api/v1/tracks/{id}", h(map[string]http.HandlerFunc{"GET": s.handleTrackDetail, "PATCH": s.handlePatchTrack}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/stream", h(map[string]http.HandlerFunc{"GET": s.handleStream, "HEAD": s.handleStream}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/cover", h(map[string]http.HandlerFunc{"GET": s.handleCover, "HEAD": s.handleCover}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/played", h(map[string]http.HandlerFunc{"POST": s.handlePlayed}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/lyrics", h(map[string]http.HandlerFunc{"GET": s.handleGetLyrics, "PUT": s.handlePutLyrics}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/lyrics/match", h(map[string]http.HandlerFunc{"POST": s.handleMatchLyrics}))
+	s.mux.HandleFunc("/api/v1/tracks/{id}/enrich", h(map[string]http.HandlerFunc{"POST": s.handleEnrichTrack}))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/enrich/ai", h(map[string]http.HandlerFunc{"POST": s.handleEnrichAI}))
 
 	s.mux.HandleFunc("/api/v1/albums", h(map[string]http.HandlerFunc{"GET": s.handleListAlbums}))
@@ -289,6 +290,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("/api/v1/lyrics/search", h(map[string]http.HandlerFunc{"GET": s.handleLyricsSearch}))
 	s.mux.HandleFunc("/api/v1/settings/ai", h(map[string]http.HandlerFunc{"GET": s.handleGetAISettings, "PUT": s.handlePutAISettings}))
+	s.mux.HandleFunc("/api/v1/enrich/batch", h(map[string]http.HandlerFunc{"POST": s.handleEnrichBatch}))
 	s.mux.HandleFunc("/api/v1/enrich/ai/batch", h(map[string]http.HandlerFunc{"POST": s.handleEnrichAIBatch}))
 
 	s.mux.HandleFunc("/api/v1/sources", h(map[string]http.HandlerFunc{"GET": s.handleListSources}))
