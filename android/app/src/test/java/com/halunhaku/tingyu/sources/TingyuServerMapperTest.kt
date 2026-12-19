@@ -1,8 +1,11 @@
 package com.halunhaku.tingyu.sources
 
+import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import com.halunhaku.tingyu.data.db.UNKNOWN_ARTIST
+import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerTrack
+import com.halunhaku.tingyu.domain.model.SourceKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -100,6 +103,91 @@ class TingyuServerMapperTest {
             ServerTrack(id = "src-1::/a.flac", title = "A", coverArtPath = "", coverArtUrl = ""),
         ) { "should-not-be-used" }!!
         assertNull(scanned.coverArtUrl)
+    }
+
+    // ---- Bidirectional sync mapping ---------------------------------------
+
+    @Test
+    fun remotePlaylistMapsToStableLocalRowWithNormalizedTimestamp() {
+        val local = TingyuServerMapper.toLocalPlaylist(
+            ServerPlaylist(
+                id = " pl-1734567890123456 ",
+                name = " 通勤 ",
+                createdAt = "2026-01-02T03:04:05Z",
+                trackCount = 3,
+            ),
+        )
+        assertEquals("pl-1734567890123456", local.id)
+        assertEquals("通勤", local.name)
+        assertEquals("2026-01-02T03:04:05.000000Z", local.createdAt)
+        assertEquals("pl-1734567890123456", TingyuServerMapper.localPlaylistIdFor("pl-1734567890123456"))
+
+        val fractional = TingyuServerMapper.toLocalPlaylist(
+            ServerPlaylist(id = "pl-2", name = "A", createdAt = "2026-01-02T03:04:05.123456Z"),
+        )
+        assertEquals("2026-01-02T03:04:05.123456Z", fractional.createdAt)
+
+        val invalid = TingyuServerMapper.toLocalPlaylist(
+            ServerPlaylist(id = "pl-3", name = "B", createdAt = "not-a-time"),
+        )
+        assertEquals("not-a-time", invalid.createdAt)
+        assertEquals("", TingyuServerMapper.normalizeTimestamp(null))
+    }
+
+    @Test
+    fun remotePlaylistTracksMapToLocalIdsPreservingOrderAndDuplicates() {
+        val tracks = listOf(
+            ServerTrack(id = "src-1::/a.flac", title = "A"),
+            ServerTrack(id = "src-1::/b.flac", title = "B"),
+            ServerTrack(id = "src-1::/a.flac", title = "A"),
+            ServerTrack(id = " ", title = "bad"),
+        )
+        val ids = TingyuServerMapper.toLocalPlaylistTrackIds(
+            remoteTracks = tracks,
+            localSourceId = "src-ts",
+            exists = { it != "src-ts::src-1::/b.flac" },
+        )
+        assertEquals(
+            listOf("src-ts::src-1::/a.flac", "src-ts::src-1::/a.flac"),
+            ids,
+        )
+    }
+
+    @Test
+    fun remoteTrackIdMappingOnlyAppliesToTingyuServerSources() {
+        fun track(sourceId: String, path: String) = TrackEntity(
+            id = "$sourceId::$path",
+            sourceId = sourceId,
+            title = "t",
+            filePathOrUrl = path,
+            dateAdded = "2026-12-19T00:00:00.000000Z",
+        )
+
+        val remote = track("src-ts", "src-1::/a.flac")
+        val local = track("src-local", "/music/a.flac")
+        val blank = track("src-ts", "  ")
+
+        assertEquals("src-1::/a.flac", TingyuServerMapper.toRemoteTrackId(remote, SourceKind.TINGYU_SERVER.wireValue))
+        assertNull(TingyuServerMapper.toRemoteTrackId(local, SourceKind.LOCAL.wireValue))
+        assertNull(TingyuServerMapper.toRemoteTrackId(remote, null))
+        assertNull(TingyuServerMapper.toRemoteTrackId(blank, SourceKind.TINGYU_SERVER.wireValue))
+
+        val mapped = TingyuServerMapper.toRemoteTrackIds(
+            tracks = listOf(remote, local),
+            sourceKindBySourceId = mapOf(
+                "src-ts" to SourceKind.TINGYU_SERVER.wireValue,
+                "src-local" to SourceKind.LOCAL.wireValue,
+            ),
+        )
+        assertEquals(listOf("src-1::/a.flac"), mapped)
+    }
+
+    @Test
+    fun favoriteMergeUsesRemoteStateForServerSourcesOnly() {
+        assertTrue(TingyuServerMapper.mergeFavorite(existing = false, incomingRemote = true, isRemoteServerSource = true))
+        assertFalse(TingyuServerMapper.mergeFavorite(existing = true, incomingRemote = false, isRemoteServerSource = true))
+        assertTrue(TingyuServerMapper.mergeFavorite(existing = true, incomingRemote = false, isRemoteServerSource = false))
+        assertFalse(TingyuServerMapper.mergeFavorite(existing = false, incomingRemote = true, isRemoteServerSource = false))
     }
 
     @Test

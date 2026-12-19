@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -102,6 +103,12 @@ val LocalTingyuAppScope = staticCompositionLocalOf<CoroutineScope> {
  * activity's edge-to-edge window and real system-bar insets.
  */
 val LocalQuarkWizardOpener = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * Opens the full-screen remote Tingyu Server management center at the app
+ * root for the given local `tingyu_server` source ID.
+ */
+val LocalTingyuServerManagerOpener = staticCompositionLocalOf<(String) -> Unit> { {} }
 
 @Composable
 fun rememberNotifier(): (String) -> Unit {
@@ -583,9 +590,9 @@ fun TingyuFormDialogShell(
             .fillMaxWidth()
             .fillMaxHeight()
             .background(colors.scrim)
-            .navigationBarsPadding()
-            .statusBarsPadding()
-            .imePadding()
+            // safeDrawing covers status bar, cutout, gesture nav bar and IME
+            // together, matching the root-overlay fix used by the wizards.
+            .safeDrawingPadding()
             .padding(horizontal = TingyuSpace.Space16, vertical = TingyuSpace.Space16),
         contentAlignment = Alignment.Center,
     ) {

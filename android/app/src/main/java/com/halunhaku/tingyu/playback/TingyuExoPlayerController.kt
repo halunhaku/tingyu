@@ -56,6 +56,7 @@ class TingyuExoPlayerController(
     private val recoverer: QuarkLinkRecoverer = QuarkLinkRecoverer(streamResolver),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     onSetCookie: ((sourceId: String, setCookies: List<String>) -> Unit)? = null,
+    private val remotePlaybackReporter: (suspend (TrackEntity, Long) -> Unit)? = null,
 ) : PlaybackController {
 
     private val appContext: Context = context.applicationContext
@@ -720,6 +721,10 @@ class TingyuExoPlayerController(
         val track = _state.value.currentTrack ?: return
         if (lastRecordedTrackId == track.id) return
         lastRecordedTrackId = track.id
+        val durationMs = player.duration.takeIf { it > 0L }
+            ?: _state.value.durationMs.takeIf { it > 0L }
+            ?: track.durationMs
+        val reporter = remotePlaybackReporter
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
@@ -728,6 +733,16 @@ class TingyuExoPlayerController(
                     throw e
                 } catch (_: Throwable) {
                     // Play count is best-effort.
+                }
+                if (reporter != null) {
+                    try {
+                        reporter(track, durationMs)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // Remote play report is fire-and-forget: log and continue.
+                        android.util.Log.w("TingyuPlayer", "远程播放记录回传失败", e)
+                    }
                 }
             }
         }

@@ -111,6 +111,13 @@ interface SourceCoordinator : StreamResolver {
     /** Triggers `POST /api/v1/scan` on a `tingyu_server` source. */
     suspend fun triggerRemoteScan(sourceId: String): Result<ServerJob>
 
+    /**
+     * Asks the server to run multi-source lyric matching for a remote track
+     * (`POST /api/v1/tracks/{id}/lyrics/match`) and stores any new lyrics
+     * locally. Returns the resulting lyrics when changed/present.
+     */
+    suspend fun matchRemoteLyrics(track: TrackEntity): Result<String?>
+
     /** Runs one sync and returns the number of tracks stored. */
     suspend fun syncSource(sourceId: String): Result<Int>
 

@@ -156,7 +156,9 @@ fun NowPlayingScreen(
         if (track.lyrics.isNullOrBlank()) {
             container.sourceCoordinator.fetchRemoteLyrics(track)
                 .onSuccess { lyrics ->
-                    if (!lyrics.isNullOrBlank()) repository.updateLyrics(track.id, lyrics)
+                    if (!lyrics.isNullOrBlank()) {
+                        repository.updateLyrics(track.id, lyrics, syncRemote = false)
+                    }
                 }
         }
     }

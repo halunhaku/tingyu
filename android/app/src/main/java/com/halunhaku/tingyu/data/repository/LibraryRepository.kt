@@ -88,6 +88,12 @@ class LibraryRepository(
     private val sourceDao = database.sourceDao()
     private val playlistDao = database.playlistDao()
 
+    /**
+     * Optional bridge mirroring mapped changes to a remote Tingyu Server.
+     * Attached once at startup by the DI container; all hooks run detached.
+     */
+    var remoteSync: RemoteSyncBridge? = null
+
     // ---- Tracks -----------------------------------------------------------
 
     fun observeTracksByDateAdded(): Flow<List<TrackEntity>> = trackDao.observeAllByDateAdded()
@@ -123,22 +129,40 @@ class LibraryRepository(
 
     suspend fun searchTracks(query: String): List<TrackEntity> = trackDao.search(query)
 
-    suspend fun upsertTrack(track: TrackEntity) = trackDao.upsert(track)
+    suspend fun upsertTrack(track: TrackEntity) {
+        val previousLyrics = trackDao.getById(track.id)?.lyrics
+        trackDao.upsert(track)
+        if (!track.lyrics.isNullOrBlank() && track.lyrics != previousLyrics) {
+            remoteSync?.onLyricsSaved(track.id, track.lyrics)
+        }
+    }
 
     suspend fun upsertTracks(tracks: List<TrackEntity>) = trackDao.upsertAll(tracks)
 
     suspend fun deleteTrack(id: String) = trackDao.deleteById(id)
 
-    suspend fun setFavorite(id: String, favorite: Boolean) = trackDao.updateFavorite(id, favorite)
+    suspend fun setFavorite(id: String, favorite: Boolean) {
+        trackDao.updateFavorite(id, favorite)
+        val track = trackDao.getById(id) ?: return
+        remoteSync?.onFavoriteChanged(track.copy(isFavorite = favorite), favorite)
+    }
 
     suspend fun toggleFavorite(id: String): Boolean? {
         val track = trackDao.getById(id) ?: return null
         val next = !track.isFavorite
         trackDao.updateFavorite(id, next)
+        remoteSync?.onFavoriteChanged(track.copy(isFavorite = next), next)
         return next
     }
 
-    suspend fun updateLyrics(id: String, lyrics: String?) = trackDao.updateLyrics(id, lyrics)
+    /**
+     * Saves lyrics locally. Remote write-back is skipped when [syncRemote] is
+     * false (e.g. pulling lyrics down from the server itself).
+     */
+    suspend fun updateLyrics(id: String, lyrics: String?, syncRemote: Boolean = true) {
+        trackDao.updateLyrics(id, lyrics)
+        if (syncRemote) remoteSync?.onLyricsSaved(id, lyrics)
+    }
 
     suspend fun updateMetadata(
         id: String,
@@ -231,10 +255,14 @@ class LibraryRepository(
         if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("歌单名称不能为空"))
         if (playlistDao.getById(id) == null) return Result.failure(NoSuchElementException("歌单不存在：$id"))
         playlistDao.rename(id, trimmed)
+        remoteSync?.onPlaylistRenamed(id, trimmed)
         return Result.success(Unit)
     }
 
-    suspend fun deletePlaylist(id: String) = playlistDao.delete(id)
+    suspend fun deletePlaylist(id: String) {
+        playlistDao.delete(id)
+        remoteSync?.onPlaylistDeleted(id)
+    }
 
     /** Appends tracks in order, duplicates allowed, after compacting positions. */
     suspend fun addTracksToPlaylist(playlistId: String, trackIds: List<String>): Result<Unit> {
@@ -249,6 +277,7 @@ class LibraryRepository(
                 next.addAll(trackIds)
                 replaceItems(playlistId, next)
             }
+            remoteSync?.onPlaylistTracksAdded(playlistId, trackIds)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -258,11 +287,15 @@ class LibraryRepository(
     /** Removes the item at [index] (the row the UI shows) and renumbers 0..n-1. */
     suspend fun removePlaylistItemAt(playlistId: String, index: Int): Result<Unit> {
         return try {
+            var removedTrackId: String? = null
             database.withTransaction {
                 val current = compacted(playlistId).map { it.trackId }.toMutableList()
                 if (index !in current.indices) error("位置越界：$index")
-                current.removeAt(index)
+                removedTrackId = current.removeAt(index)
                 replaceItems(playlistId, current)
+            }
+            removedTrackId?.let { trackId ->
+                remoteSync?.onPlaylistItemRemoved(playlistId, trackId, index)
             }
             Result.success(Unit)
         } catch (e: Exception) {
@@ -273,16 +306,44 @@ class LibraryRepository(
     /** Moves the item at [from] to [to] and renumbers 0..n-1 in one transaction. */
     suspend fun movePlaylistItem(playlistId: String, from: Int, to: Int): Result<Unit> {
         return try {
+            var ordered: List<String> = emptyList()
             database.withTransaction {
                 val current = compacted(playlistId).map { it.trackId }.toMutableList()
                 if (from !in current.indices || to !in current.indices) error("位置越界：$from → $to")
                 val item = current.removeAt(from)
                 current.add(to, item)
+                ordered = current.toList()
                 replaceItems(playlistId, current)
             }
+            remoteSync?.onPlaylistMoved(playlistId, ordered)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    // ---- Remote mirror writes (never echo back through remoteSync) --------
+
+    /**
+     * Applies one remote playlist row locally under its stable remote ID.
+     * Inserts it if missing, otherwise only refreshes the name.
+     */
+    suspend fun applyRemotePlaylist(playlist: PlaylistEntity) {
+        val existing = playlistDao.getById(playlist.id)
+        if (existing == null) {
+            runCatching { playlistDao.insert(playlist) }
+            return
+        }
+        if (existing.name != playlist.name) {
+            playlistDao.rename(playlist.id, playlist.name)
+        }
+    }
+
+    /** Replaces a mapped playlist's ordered items from a remote sync. */
+    suspend fun replaceRemotePlaylistItems(playlistId: String, trackIds: List<String>) {
+        if (playlistDao.getById(playlistId) == null) return
+        database.withTransaction {
+            replaceItems(playlistId, trackIds)
         }
     }
 

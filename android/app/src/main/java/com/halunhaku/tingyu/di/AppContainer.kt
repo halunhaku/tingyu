@@ -11,7 +11,9 @@ import com.halunhaku.tingyu.domain.model.PlaybackController
 import com.halunhaku.tingyu.domain.model.SourceCoordinator
 import com.halunhaku.tingyu.enrich.MultiSourceEnricher
 import com.halunhaku.tingyu.playback.TingyuExoPlayerController
+import com.halunhaku.tingyu.sources.PrefsPlaylistMappingStore
 import com.halunhaku.tingyu.sources.SourceCoordinatorImpl
+import com.halunhaku.tingyu.sources.TingyuServerSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,6 +66,22 @@ class AppContainer(context: Context) {
             .build()
     }
 
+    val tingyuServerSync: TingyuServerSync by lazy {
+        TingyuServerSync(
+            repository = libraryRepository,
+            credentialStore = credentialStore,
+            httpClient = httpClient,
+            playlistMappings = PrefsPlaylistMappingStore(appContext),
+            scope = appScope,
+        )
+    }
+
+    init {
+        // Attach the remote write-back bridge before any UI path can mutate
+        // favorites, playlists or lyrics.
+        libraryRepository.remoteSync = tingyuServerSync
+    }
+
     val playbackController: PlaybackController by lazy {
         TingyuExoPlayerController(
             context = appContext,
@@ -78,6 +96,9 @@ class AppContainer(context: Context) {
                         runCatching { coordinator.onQuarkSetCookie(sourceId, setCookies) }
                     }
                 }
+            },
+            remotePlaybackReporter = { track, durationMs ->
+                tingyuServerSync.reportPlayed(track, durationMs)
             },
         )
     }
@@ -97,6 +118,7 @@ class AppContainer(context: Context) {
             repository = libraryRepository,
             credentialStore = credentialStore,
             httpClient = httpClient,
+            serverSync = tingyuServerSync,
         )
     }
 }

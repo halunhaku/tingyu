@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -42,6 +43,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.db.MusicSourceEntity
 import com.halunhaku.tingyu.di.AppContainer
+import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.domain.model.SyncProgress
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
@@ -49,6 +51,8 @@ import com.halunhaku.tingyu.ui.components.TingyuLoadingSkeleton
 import com.halunhaku.tingyu.ui.screens.common.ListUiState
 import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
+import com.halunhaku.tingyu.ui.screens.common.LocalTingyuServerManagerOpener
+import com.halunhaku.tingyu.ui.screens.common.TingyuChipButton
 import com.halunhaku.tingyu.ui.screens.common.TingyuConfirmDialog
 import com.halunhaku.tingyu.ui.screens.common.TingyuIconButton
 import com.halunhaku.tingyu.ui.screens.common.TingyuPageHeader
@@ -86,6 +90,7 @@ fun SourcesScreen(
         .collectAsStateWithLifecycle(initialValue = emptyMap<String, SyncProgress>())
 
     val openQuarkWizard = LocalQuarkWizardOpener.current
+    val openServerManager = LocalTingyuServerManagerOpener.current
     var showAddSheet by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
     var showTingyuServerDialog by remember { mutableStateOf(false) }
@@ -191,6 +196,13 @@ fun SourcesScreen(
                                     progress = syncProgress[source.id],
                                     onSync = { startSync(source) },
                                     onDelete = { deleteTarget = source },
+                                    onManage = if (
+                                        SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER
+                                    ) {
+                                        { openServerManager(source.id) }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                             item(key = "sources-bottom-spacer") {
@@ -272,6 +284,7 @@ private fun SourceCard(
     progress: SyncProgress?,
     onSync: () -> Unit,
     onDelete: () -> Unit,
+    onManage: (() -> Unit)? = null,
 ) {
     val colors = LocalTingyuColors.current
     val shape = RoundedCornerShape(TingyuRadii.LG)
@@ -374,6 +387,15 @@ private fun SourceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onManage != null) {
+            Spacer(Modifier.height(TingyuSpace.Space10))
+            TingyuChipButton(
+                label = "管理",
+                icon = Icons.Filled.Settings,
+                onClick = onManage,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

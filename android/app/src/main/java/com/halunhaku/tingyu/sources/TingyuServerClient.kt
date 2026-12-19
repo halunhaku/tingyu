@@ -1,12 +1,32 @@
 package com.halunhaku.tingyu.sources
 
+import com.halunhaku.tingyu.domain.model.ServerAiEnrichResponse
+import com.halunhaku.tingyu.domain.model.ServerAiSettings
+import com.halunhaku.tingyu.domain.model.ServerDeletePlaylistResponse
+import com.halunhaku.tingyu.domain.model.ServerDeleteSourceResponse
 import com.halunhaku.tingyu.domain.model.ServerErrorBody
+import com.halunhaku.tingyu.domain.model.ServerFavoriteResponse
 import com.halunhaku.tingyu.domain.model.ServerHealth
 import com.halunhaku.tingyu.domain.model.ServerInfo
 import com.halunhaku.tingyu.domain.model.ServerJob
 import com.halunhaku.tingyu.domain.model.ServerJobEnvelope
+import com.halunhaku.tingyu.domain.model.ServerJobList
 import com.halunhaku.tingyu.domain.model.ServerLyrics
+import com.halunhaku.tingyu.domain.model.ServerLyricsMatchResponse
+import com.halunhaku.tingyu.domain.model.ServerLyricsSaveResponse
 import com.halunhaku.tingyu.domain.model.ServerPlayedResponse
+import com.halunhaku.tingyu.domain.model.ServerPlaylist
+import com.halunhaku.tingyu.domain.model.ServerPlaylistDetail
+import com.halunhaku.tingyu.domain.model.ServerPlaylistList
+import com.halunhaku.tingyu.domain.model.ServerPlaylistTrackRemovedResponse
+import com.halunhaku.tingyu.domain.model.ServerPlaylistTracksResponse
+import com.halunhaku.tingyu.domain.model.ServerQuarkCookieResponse
+import com.halunhaku.tingyu.domain.model.ServerQuarkFolder
+import com.halunhaku.tingyu.domain.model.ServerQuarkFoldersResponse
+import com.halunhaku.tingyu.domain.model.ServerQuarkQrPollResponse
+import com.halunhaku.tingyu.domain.model.ServerQuarkQrStartResponse
+import com.halunhaku.tingyu.domain.model.ServerSource
+import com.halunhaku.tingyu.domain.model.ServerSourceList
 import com.halunhaku.tingyu.domain.model.ServerTrack
 import com.halunhaku.tingyu.domain.model.ServerTrackPage
 import com.halunhaku.tingyu.domain.model.StreamSpec
@@ -16,6 +36,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.add
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -166,6 +190,305 @@ class TingyuServerClient(
         decode<ServerJob>(response.body)
     }
 
+    /** `GET /api/v1/jobs` with optional status/type filters. */
+    suspend fun listJobs(
+        status: String? = null,
+        type: String? = null,
+        limit: Int? = null,
+        offset: Int? = null,
+    ): Result<List<ServerJob>> = sourceResult {
+        val params = mutableListOf<Pair<String, String>>()
+        status?.takeIf { it.isNotBlank() }?.let { params.add("status" to it) }
+        type?.takeIf { it.isNotBlank() }?.let { params.add("type" to it) }
+        limit?.let { params.add("limit" to it.toString()) }
+        offset?.let { params.add("offset" to it.toString()) }
+        val response = authenticatedGet("/api/v1/jobs", params)
+        decode<ServerJobList>(response.body).items
+    }
+
+    /** `POST /api/v1/jobs/{id}/cancel` — returns the job's current state. */
+    suspend fun cancelJob(jobId: String): Result<ServerJob> = sourceResult {
+        val response = authenticatedPost("/api/v1/jobs/${encodePathSegment(jobId)}/cancel", "{}")
+        decode<ServerJobEnvelope>(response.body).job
+    }
+
+    // ---- Sources ----------------------------------------------------------
+
+    /** `GET /api/v1/sources`. */
+    suspend fun listSources(): Result<List<ServerSource>> = sourceResult {
+        val response = authenticatedGet("/api/v1/sources")
+        decode<ServerSourceList>(response.body).items
+    }
+
+    /** `POST /api/v1/sources/local` — path must be an absolute directory on the server. */
+    suspend fun addLocalSource(path: String, name: String = ""): Result<ServerSource> = sourceResult {
+        val body = buildJsonObject {
+            put("path", path.trim())
+            if (name.isNotBlank()) put("name", name.trim())
+        }.toString()
+        val response = authenticatedPost("/api/v1/sources/local", body)
+        decode<ServerSource>(response.body)
+    }
+
+    /** `POST /api/v1/sources/webdav` — credentials are verified and stored server-side. */
+    suspend fun addWebDavSource(
+        url: String,
+        username: String,
+        password: String,
+        rootPath: String = "",
+        name: String = "",
+    ): Result<ServerSource> = sourceResult {
+        val body = buildJsonObject {
+            put("url", url.trim())
+            put("username", username.trim())
+            put("password", password)
+            put("root_path", rootPath.trim())
+            if (name.isNotBlank()) put("name", name.trim())
+        }.toString()
+        val response = authenticatedPost("/api/v1/sources/webdav", body)
+        decode<ServerSource>(response.body)
+    }
+
+    /** `DELETE /api/v1/sources/{id}`. */
+    suspend fun deleteSource(id: String): Result<ServerDeleteSourceResponse> = sourceResult {
+        val response = authenticatedDelete("/api/v1/sources/${encodePathSegment(id)}")
+        decode<ServerDeleteSourceResponse>(response.body)
+    }
+
+    /** `POST /api/v1/sources/{id}/scan` — alias matching the contract wording. */
+    suspend fun triggerSourceScan(id: String): Result<ServerJob> = triggerScan(id)
+
+    // ---- Quark remote login / folders -------------------------------------
+
+    /**
+     * `POST /api/v1/sources/quark/cookie` — push a cookie obtained on this
+     * phone (Quark app login, in-app WebView or pasted cookie) to the server.
+     * Omit [sourceId] to create a new server-side Quark source; pass it to
+     * re-login an existing one.
+     */
+    suspend fun pushQuarkCookie(
+        cookie: String,
+        sourceId: String? = null,
+    ): Result<ServerQuarkCookieResponse> = sourceResult {
+        val body = buildJsonObject {
+            put("cookie", cookie.trim())
+            sourceId?.takeIf { it.isNotBlank() }?.let { put("source_id", it) }
+        }.toString()
+        val response = authenticatedPost("/api/v1/sources/quark/cookie", body)
+        decode<ServerQuarkCookieResponse>(response.body)
+    }
+
+    /** `POST /api/v1/sources/quark/qr/start`. */
+    suspend fun startQuarkQr(sourceId: String? = null): Result<ServerQuarkQrStartResponse> = sourceResult {
+        val body = buildJsonObject {
+            sourceId?.takeIf { it.isNotBlank() }?.let { put("source_id", it) }
+        }.toString()
+        val response = authenticatedPost("/api/v1/sources/quark/qr/start", body)
+        decode<ServerQuarkQrStartResponse>(response.body)
+    }
+
+    /** `GET /api/v1/sources/quark/qr/{sessionId}`. */
+    suspend fun pollQuarkQr(sessionId: String): Result<ServerQuarkQrPollResponse> = sourceResult {
+        val response = authenticatedGet("/api/v1/sources/quark/qr/${encodePathSegment(sessionId)}")
+        decode<ServerQuarkQrPollResponse>(response.body)
+    }
+
+    /** `GET /api/v1/sources/{id}/quark/folders?parent_fid=...`. */
+    suspend fun listQuarkFolders(
+        sourceId: String,
+        parentFid: String = "0",
+    ): Result<List<ServerQuarkFolder>> = sourceResult {
+        val response = authenticatedGet(
+            "/api/v1/sources/${encodePathSegment(sourceId)}/quark/folders",
+            listOf("parent_fid" to parentFid.trim().ifEmpty { "0" }),
+        )
+        decode<ServerQuarkFoldersResponse>(response.body).folders
+    }
+
+    /** `PUT /api/v1/sources/{id}/quark/folders` — choose the music folder. */
+    suspend fun saveQuarkFolder(
+        sourceId: String,
+        folderFid: String,
+        folderPath: String = "",
+        name: String = "",
+    ): Result<ServerSource> = sourceResult {
+        val body = buildJsonObject {
+            put("folder_fid", folderFid.trim())
+            if (folderPath.isNotBlank()) put("folder_path", folderPath.trim())
+            if (name.isNotBlank()) put("name", name.trim())
+        }.toString()
+        val response = authenticatedPut(
+            "/api/v1/sources/${encodePathSegment(sourceId)}/quark/folders",
+            body,
+        )
+        decode<ServerSource>(response.body)
+    }
+
+    // ---- Favorites --------------------------------------------------------
+
+    /** `POST` / `DELETE /api/v1/favorites/{id}`. */
+    suspend fun setFavorite(trackId: String, favorite: Boolean): Result<ServerFavoriteResponse> = sourceResult {
+        val path = "/api/v1/favorites/${encodePathSegment(trackId)}"
+        val response = if (favorite) authenticatedPost(path, "{}") else authenticatedDelete(path)
+        decode<ServerFavoriteResponse>(response.body)
+    }
+
+    // ---- Playlists --------------------------------------------------------
+
+    /** `GET /api/v1/playlists`. */
+    suspend fun listPlaylists(): Result<List<ServerPlaylist>> = sourceResult {
+        val response = authenticatedGet("/api/v1/playlists")
+        decode<ServerPlaylistList>(response.body).items
+    }
+
+    /** `GET /api/v1/playlists/{id}` — includes the ordered tracks. */
+    suspend fun getPlaylist(id: String): Result<ServerPlaylistDetail> = sourceResult {
+        val response = authenticatedGet("/api/v1/playlists/${encodePathSegment(id)}")
+        decode<ServerPlaylistDetail>(response.body)
+    }
+
+    /** `POST /api/v1/playlists`. */
+    suspend fun createPlaylist(name: String): Result<ServerPlaylist> = sourceResult {
+        val body = buildJsonObject { put("name", name.trim()) }.toString()
+        val response = authenticatedPost("/api/v1/playlists", body)
+        decode<ServerPlaylist>(response.body)
+    }
+
+    /** `PATCH /api/v1/playlists/{id}`. */
+    suspend fun renamePlaylist(id: String, name: String): Result<ServerPlaylist> = sourceResult {
+        val body = buildJsonObject { put("name", name.trim()) }.toString()
+        val response = authenticatedPatch("/api/v1/playlists/${encodePathSegment(id)}", body)
+        decode<ServerPlaylist>(response.body)
+    }
+
+    /** `DELETE /api/v1/playlists/{id}`. */
+    suspend fun deletePlaylist(id: String): Result<ServerDeletePlaylistResponse> = sourceResult {
+        val response = authenticatedDelete("/api/v1/playlists/${encodePathSegment(id)}")
+        decode<ServerDeletePlaylistResponse>(response.body)
+    }
+
+    /** `POST /api/v1/playlists/{id}/tracks`. */
+    suspend fun addTracksToPlaylist(
+        id: String,
+        trackIds: List<String>,
+    ): Result<ServerPlaylistTracksResponse> = sourceResult {
+        val body = buildJsonObject {
+            putJsonArray("track_ids") {
+                for (trackId in trackIds) add(trackId)
+            }
+        }.toString()
+        val response = authenticatedPost("/api/v1/playlists/${encodePathSegment(id)}/tracks", body)
+        decode<ServerPlaylistTracksResponse>(response.body)
+    }
+
+    /** `DELETE /api/v1/playlists/{id}/tracks/{trackId}` (optional `position`). */
+    suspend fun removeTrackFromPlaylist(
+        id: String,
+        trackId: String,
+        position: Int? = null,
+    ): Result<ServerPlaylistTrackRemovedResponse> = sourceResult {
+        val query = position?.let { listOf("position" to it.toString()) } ?: emptyList()
+        val response = authenticatedDelete(
+            "/api/v1/playlists/${encodePathSegment(id)}/tracks/${encodePathSegment(trackId)}",
+            query,
+        )
+        decode<ServerPlaylistTrackRemovedResponse>(response.body)
+    }
+
+    /** `PUT /api/v1/playlists/{id}/order`. */
+    suspend fun reorderPlaylist(
+        id: String,
+        trackIds: List<String>,
+    ): Result<ServerPlaylist> = sourceResult {
+        val body = buildJsonObject {
+            putJsonArray("track_ids") {
+                for (trackId in trackIds) add(trackId)
+            }
+        }.toString()
+        val response = authenticatedPut("/api/v1/playlists/${encodePathSegment(id)}/order", body)
+        decode<ServerPlaylist>(response.body)
+    }
+
+    // ---- Lyrics write-back / match ----------------------------------------
+
+    /** `PUT /api/v1/tracks/{id}/lyrics` (optional optimistic `previous_lyrics`). */
+    suspend fun saveTrackLyrics(
+        trackId: String,
+        lyrics: String,
+        previousLyrics: String? = null,
+    ): Result<ServerLyricsSaveResponse> = sourceResult {
+        val body = buildJsonObject {
+            put("lyrics", lyrics)
+            previousLyrics?.let { put("previous_lyrics", it) }
+        }.toString()
+        val response = authenticatedPut("/api/v1/tracks/${encodePathSegment(trackId)}/lyrics", body)
+        decode<ServerLyricsSaveResponse>(response.body)
+    }
+
+    /** `POST /api/v1/tracks/{id}/lyrics/match` — server-side multi-source match. */
+    suspend fun matchTrackLyrics(trackId: String): Result<ServerLyricsMatchResponse> = sourceResult {
+        val response = authenticatedPost("/api/v1/tracks/${encodePathSegment(trackId)}/lyrics/match", "{}")
+        decode<ServerLyricsMatchResponse>(response.body)
+    }
+
+    // ---- AI settings / enrichment -----------------------------------------
+
+    /** `GET /api/v1/settings/ai` (API key is never returned, only `has_api_key`). */
+    suspend fun getAiSettings(): Result<ServerAiSettings> = sourceResult {
+        val response = authenticatedGet("/api/v1/settings/ai")
+        decode<ServerAiSettings>(response.body)
+    }
+
+    /**
+     * `PUT /api/v1/settings/ai`.
+     *
+     * [apiKey] `null` omits the field (keep the server's saved key); any
+     * non-null value is sent verbatim, so `""` clears the saved key.
+     */
+    suspend fun updateAiSettings(
+        enabled: Boolean,
+        preset: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String? = null,
+    ): Result<ServerAiSettings> = sourceResult {
+        val body = buildJsonObject {
+            put("enabled", enabled)
+            put("preset", preset.trim())
+            put("base_url", baseUrl.trim())
+            put("model", model.trim())
+            if (apiKey != null) put("api_key", apiKey)
+        }.toString()
+        val response = authenticatedPut("/api/v1/settings/ai", body)
+        decode<ServerAiSettings>(response.body)
+    }
+
+    /** `POST /api/v1/tracks/{id}/enrich/ai` (synchronous; allow a long timeout). */
+    suspend fun enrichTrackAi(trackId: String, apply: Boolean = true): Result<ServerAiEnrichResponse> = sourceResult {
+        val body = buildJsonObject { put("apply", apply) }.toString()
+        val response = authenticatedPost("/api/v1/tracks/${encodePathSegment(trackId)}/enrich/ai", body)
+        decode<ServerAiEnrichResponse>(response.body)
+    }
+
+    /** `POST /api/v1/enrich/ai/batch` — starts an async AI enrichment job. */
+    suspend fun startBatchAiEnrich(
+        tagsOnly: Boolean = false,
+        limit: Int = 0,
+        trackIds: List<String>? = null,
+    ): Result<ServerJob> = sourceResult {
+        val body = buildJsonObject {
+            put("tags_only", tagsOnly)
+            put("limit", limit.coerceAtLeast(0))
+            if (!trackIds.isNullOrEmpty()) {
+                putJsonArray("track_ids") {
+                    for (trackId in trackIds) add(trackId)
+                }
+            }
+        }.toString()
+        val response = authenticatedPost("/api/v1/enrich/ai/batch", body)
+        decode<ServerJobEnvelope>(response.body).job
+    }
+
     // ---- Media URLs / stream specs ---------------------------------------
 
     /** Direct audio stream URL; the Bearer header is still required. */
@@ -230,15 +553,39 @@ class TingyuServerClient(
         return response
     }
 
-    private suspend fun authenticatedPost(path: String, jsonBody: String): HttpResponse {
-        val response = execute(
-            Request.Builder()
-                .url(url(path))
-                .header("Authorization", authorizationHeader())
-                .header("Accept", "application/json")
-                .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
-                .build(),
-        )
+    private suspend fun authenticatedPost(path: String, jsonBody: String): HttpResponse =
+        authenticatedSend("POST", path, jsonBody = jsonBody)
+
+    private suspend fun authenticatedPut(path: String, jsonBody: String): HttpResponse =
+        authenticatedSend("PUT", path, jsonBody = jsonBody)
+
+    private suspend fun authenticatedPatch(path: String, jsonBody: String): HttpResponse =
+        authenticatedSend("PATCH", path, jsonBody = jsonBody)
+
+    private suspend fun authenticatedDelete(
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+    ): HttpResponse = authenticatedSend("DELETE", path, query = query)
+
+    private suspend fun authenticatedSend(
+        method: String,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        jsonBody: String? = null,
+    ): HttpResponse {
+        val builder = Request.Builder()
+            .url(url(path, query))
+            .header("Authorization", authorizationHeader())
+            .header("Accept", "application/json")
+        when (method) {
+            "GET" -> builder.get()
+            "DELETE" -> builder.delete()
+            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
+            "PUT" -> builder.put((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
+            "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
+            else -> throw IllegalArgumentException("unsupported method: $method")
+        }
+        val response = execute(builder.build())
         if (response.code !in 200..299) throw apiFailure(response.code, response.body)
         return response
     }
@@ -318,6 +665,7 @@ class TingyuServerClient(
             "playlist_track_not_found",
             -> SourceErrorKind.NOT_FOUND
             "source_rate_limited" -> SourceErrorKind.RATE_LIMITED
+            "source_auth_failed" -> SourceErrorKind.AUTH
             else -> when (code) {
                 401, 403 -> SourceErrorKind.AUTH
                 404 -> SourceErrorKind.NOT_FOUND

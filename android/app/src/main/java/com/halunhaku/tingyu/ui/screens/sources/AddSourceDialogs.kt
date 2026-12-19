@@ -392,7 +392,12 @@ fun TingyuServerSourceDialog(
 
     Dialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            // Let the dialog window reach the real screen edges so the shell's
+            // safeDrawingPadding (status bar + gesture bar + IME) is accurate.
+            decorFitsSystemWindows = false,
+        ),
     ) {
         TingyuFormDialogShell(onDismiss = onDismiss) {
             Column(
@@ -542,6 +547,9 @@ fun TingyuServerSourceDialog(
                         },
                     )
                 }
+                // Keep the action row clear of the gesture bar / soft keyboard
+                // edge on compact screens.
+                Spacer(Modifier.height(TingyuSpace.Space8))
             }
         }
     }
@@ -666,7 +674,7 @@ fun QuarkSourceWizard(
 }
 
 @Composable
-private fun QuarkLoginStep(
+internal fun QuarkLoginStep(
     container: AppContainer,
     onLoggedIn: (cookie: String, accountName: String?) -> Unit,
 ) {

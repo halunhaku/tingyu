@@ -53,6 +53,7 @@ class SourceCoordinatorImpl(
     private val tingyuServerClient: TingyuServerClient = TingyuServerClient(httpClient),
     private val coverCache: CoverCache = CoverCache(context),
     private val localSafScanner: LocalSafScanner = LocalSafScanner(context, coverCache),
+    private val serverSync: TingyuServerSync? = null,
 ) : SourceCoordinator {
 
     private val appContext: Context = context.applicationContext ?: context
@@ -234,6 +235,24 @@ class SourceCoordinatorImpl(
         tingyuServerClientFor(source).triggerScan().getOrThrow()
     }
 
+    override suspend fun matchRemoteLyrics(track: TrackEntity): Result<String?> = sourceResult {
+        val source = repository.getSource(track.sourceId)
+            ?: throw SourceOperationException(SourceErrorKind.NOT_FOUND, "来源不存在：${track.sourceId}")
+        if (SourceKind.fromWire(source.kind) != SourceKind.TINGYU_SERVER) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "该曲目不是听屿服务端曲目")
+        }
+        val remoteId = track.filePathOrUrl.trim()
+        if (remoteId.isEmpty()) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "曲目缺少远程 ID")
+        }
+        val result = tingyuServerClientFor(source).matchTrackLyrics(remoteId).getOrThrow()
+        if (result.changed && result.lyrics.isNotBlank()) {
+            // The server already wrote the lyrics; do not echo them back.
+            repository.updateLyrics(track.id, result.lyrics, syncRemote = false)
+        }
+        result.lyrics.takeIf { it.isNotBlank() }
+    }
+
     private suspend fun tingyuServerClientFor(source: MusicSourceEntity): TingyuServerClient {
         val baseUrl = source.webdavUrl?.trim().orEmpty()
         if (baseUrl.isEmpty()) {
@@ -267,6 +286,9 @@ class SourceCoordinatorImpl(
         return try {
             val outcome = scanSource(source)
             val counts = mergeScanned(source, outcome)
+            if (SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER) {
+                syncRemotePlaylistsBestEffort(source)
+            }
             val status = syncStatusText(outcome, counts)
             repository.updateSourceSync(
                 id = sourceId,
@@ -311,6 +333,18 @@ class SourceCoordinatorImpl(
             )
             publishProgress(SyncProgress(sourceId = sourceId, running = false, message = message))
             Result.failure(e)
+        }
+    }
+
+    private suspend fun syncRemotePlaylistsBestEffort(source: MusicSourceEntity) {
+        val sync = serverSync ?: return
+        try {
+            sync.syncPlaylists(source)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Playlist mirroring is secondary: a failure must not fail the
+            // track sync that already succeeded.
         }
     }
 
@@ -404,6 +438,7 @@ class SourceCoordinatorImpl(
         var added = 0
         var updated = 0
 
+        val isRemoteServer = SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER
         for (scanned in outcome.tracks) {
             val path = scanned.filePathOrUrl
             if (path.isBlank() || !seenPaths.add(path)) continue
@@ -412,7 +447,7 @@ class SourceCoordinatorImpl(
                 toUpsert.add(scanned.toTrackEntity(sourceId, now))
                 added++
             } else {
-                val merged = mergeTrack(old, scanned)
+                val merged = mergeTrack(old, scanned, syncRemoteFavorite = isRemoteServer)
                 if (merged != old) {
                     toUpsert.add(merged)
                     updated++
@@ -439,13 +474,22 @@ class SourceCoordinatorImpl(
      * (favourite, play stats, lyrics, covers, date added) — the desktop
      * library.withFileFacts rules.
      */
-    private fun mergeTrack(existing: TrackEntity, incoming: ScannedTrack): TrackEntity {
+    private fun mergeTrack(
+        existing: TrackEntity,
+        incoming: ScannedTrack,
+        syncRemoteFavorite: Boolean = false,
+    ): TrackEntity {
         var merged = existing.copy(
             duration = if (incoming.duration > 0.0) incoming.duration else existing.duration,
             fileSize = if (incoming.fileSize > 0L) incoming.fileSize else existing.fileSize,
             fileFormat = incoming.fileFormat.ifBlank { existing.fileFormat },
             etag = incoming.etag ?: existing.etag,
             lastModified = incoming.lastModified ?: existing.lastModified,
+            isFavorite = TingyuServerMapper.mergeFavorite(
+                existing = existing.isFavorite,
+                incomingRemote = incoming.isFavorite,
+                isRemoteServerSource = syncRemoteFavorite,
+            ),
         )
         if (existing.title.isBlank() && incoming.title.isNotBlank()) {
             merged = merged.copy(title = incoming.title)

@@ -134,3 +134,244 @@ data class ServerJob(
 data class ServerJobEnvelope(
     val job: ServerJob = ServerJob(),
 )
+
+@Serializable
+data class ServerJobList(
+    val items: List<ServerJob> = emptyList(),
+    val total: Int = 0,
+)
+
+// ---- Sources --------------------------------------------------------------
+
+@Serializable
+data class ServerSource(
+    val id: String = "",
+    val name: String = "",
+    val kind: String = "",
+    @SerialName("local_folder_path")
+    val localFolderPath: String = "",
+    @SerialName("webdav_url")
+    val webdavUrl: String = "",
+    @SerialName("webdav_username")
+    val webdavUsername: String = "",
+    @SerialName("webdav_root_path")
+    val webdavRootPath: String = "",
+    @SerialName("quark_folder_fid")
+    val quarkFolderFid: String = "",
+    @SerialName("quark_folder_path")
+    val quarkFolderPath: String = "",
+    @SerialName("quark_account_name")
+    val quarkAccountName: String = "",
+    @SerialName("sync_status")
+    val syncStatus: String = "",
+    @SerialName("last_synced_at")
+    val lastSyncedAt: String? = null,
+    @SerialName("track_count")
+    val trackCount: Long = 0,
+)
+
+@Serializable
+data class ServerSourceList(
+    val items: List<ServerSource> = emptyList(),
+    val total: Int = 0,
+)
+
+@Serializable
+data class ServerDeleteSourceResponse(
+    @SerialName("source_id")
+    val sourceId: String = "",
+    val name: String = "",
+    val tracks: Int = 0,
+    @SerialName("playlist_items")
+    val playlistItems: Int = 0,
+    @SerialName("covers_removed")
+    val coversRemoved: Int = 0,
+)
+
+// ---- Quark remote login / folders ----------------------------------------
+
+@Serializable
+data class ServerQuarkCookieResponse(
+    @SerialName("session_id")
+    val sessionId: String? = null,
+    @SerialName("source_id")
+    val sourceId: String = "",
+    @SerialName("account_name")
+    val accountName: String = "",
+    val status: String = "",
+)
+
+@Serializable
+data class ServerQuarkQrStartResponse(
+    @SerialName("session_id")
+    val sessionId: String = "",
+    @SerialName("qr_content")
+    val qrContent: String = "",
+    @SerialName("expires_in_seconds")
+    val expiresInSeconds: Int = 0,
+)
+
+@Serializable
+data class ServerQuarkQrPollResponse(
+    @SerialName("session_id")
+    val sessionId: String = "",
+    val phase: String = "",
+    val message: String = "",
+    @SerialName("source_id")
+    val sourceId: String = "",
+)
+
+@Serializable
+data class ServerQuarkFolder(
+    val fid: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class ServerQuarkFoldersResponse(
+    @SerialName("parent_fid")
+    val parentFid: String = "0",
+    val folders: List<ServerQuarkFolder> = emptyList(),
+)
+
+// ---- Favorites ------------------------------------------------------------
+
+@Serializable
+data class ServerFavoriteResponse(
+    @SerialName("track_id")
+    val trackId: String = "",
+    @SerialName("is_favorite")
+    val isFavorite: Boolean = false,
+)
+
+// ---- Playlists ------------------------------------------------------------
+
+@Serializable
+data class ServerPlaylist(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("track_count")
+    val trackCount: Int = 0,
+)
+
+@Serializable
+data class ServerPlaylistList(
+    val items: List<ServerPlaylist> = emptyList(),
+    val total: Int = 0,
+)
+
+@Serializable
+data class ServerPlaylistDetail(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("track_count")
+    val trackCount: Int = 0,
+    val tracks: List<ServerTrack> = emptyList(),
+)
+
+@Serializable
+data class ServerDeletePlaylistResponse(
+    val id: String = "",
+    val name: String = "",
+    val items: Int = 0,
+)
+
+@Serializable
+data class ServerPlaylistTracksResponse(
+    @SerialName("playlist_id")
+    val playlistId: String = "",
+    val added: Int = 0,
+    @SerialName("track_count")
+    val trackCount: Int = 0,
+)
+
+@Serializable
+data class ServerPlaylistTrackRemovedResponse(
+    @SerialName("playlist_id")
+    val playlistId: String = "",
+    @SerialName("track_id")
+    val trackId: String = "",
+    @SerialName("removed_index")
+    val removedIndex: Int = 0,
+    @SerialName("track_count")
+    val trackCount: Int = 0,
+)
+
+// ---- Lyrics write-back / match -------------------------------------------
+
+@Serializable
+data class ServerLyricsSaveResponse(
+    @SerialName("track_id")
+    val trackId: String = "",
+    val changed: Boolean = false,
+)
+
+@Serializable
+data class ServerLyricsMatchResponse(
+    @SerialName("track_id")
+    val trackId: String = "",
+    val changed: Boolean = false,
+    val provider: String? = null,
+    val lyrics: String = "",
+    val message: String = "",
+)
+
+// ---- AI settings and enrichment ------------------------------------------
+
+@Serializable
+data class ServerAiSettings(
+    val enabled: Boolean = false,
+    val preset: String = "deepseek",
+    @SerialName("base_url")
+    val baseUrl: String = "",
+    val model: String = "",
+    @SerialName("has_api_key")
+    val hasApiKey: Boolean = false,
+)
+
+@Serializable
+data class ServerAiEnrichSuggestion(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+)
+
+@Serializable
+data class ServerAiEnrichFields(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val lyrics: String = "",
+    @SerialName("cover_art_path")
+    val coverArtPath: String = "",
+    @SerialName("cover_art_url")
+    val coverArtUrl: String = "",
+    @SerialName("duration_ms")
+    val durationMs: Long = 0,
+)
+
+@Serializable
+data class ServerAiEnrichResult(
+    @SerialName("track_id")
+    val trackId: String = "",
+    val title: String = "",
+    val changed: Boolean = false,
+    val offline: Boolean = false,
+    val skipped: Boolean = false,
+    val sources: List<String> = emptyList(),
+    val fields: ServerAiEnrichFields = ServerAiEnrichFields(),
+    val message: String = "",
+)
+
+@Serializable
+data class ServerAiEnrichResponse(
+    @SerialName("track_id")
+    val trackId: String = "",
+    val suggestion: ServerAiEnrichSuggestion? = null,
+    val applied: Boolean = false,
+    val result: ServerAiEnrichResult? = null,
+)

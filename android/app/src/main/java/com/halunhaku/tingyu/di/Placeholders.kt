@@ -309,6 +309,9 @@ class PlaceholderSourceCoordinator(
     ): Result<com.halunhaku.tingyu.domain.model.ServerJob> =
         notImplemented("triggerRemoteScan")
 
+    override suspend fun matchRemoteLyrics(track: TrackEntity): Result<String?> =
+        Result.success(null)
+
     override suspend fun syncSource(sourceId: String): Result<Int> =
         notImplemented("syncSource")
 

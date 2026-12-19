@@ -1,8 +1,14 @@
 package com.halunhaku.tingyu.sources
 
+import com.halunhaku.tingyu.data.db.PlaylistEntity
+import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import com.halunhaku.tingyu.data.db.UNKNOWN_ARTIST
+import com.halunhaku.tingyu.data.repository.Timestamps
+import com.halunhaku.tingyu.data.repository.TrackIds
+import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerTrack
+import com.halunhaku.tingyu.domain.model.SourceKind
 
 /**
  * Maps remote Tingyu Server track rows onto the local scanner's
@@ -55,4 +61,68 @@ object TingyuServerMapper {
         tracks: List<ServerTrack>,
         serverCoverUrl: (remoteTrackId: String) -> String? = { null },
     ): List<ScannedTrack> = tracks.mapNotNull { toScannedTrack(it, serverCoverUrl) }
+
+    // ---- Bidirectional sync mapping ---------------------------------------
+
+    /**
+     * Stable playlist mapping: the local Room row reuses the server playlist
+     * ID (`pl-...`) as its primary key, so syncing never creates duplicates
+     * and every later local operation on that ID targets the same server row.
+     */
+    fun localPlaylistIdFor(remotePlaylistId: String): String = remotePlaylistId.trim()
+
+    fun toLocalPlaylist(remote: ServerPlaylist): PlaylistEntity = PlaylistEntity(
+        id = localPlaylistIdFor(remote.id),
+        name = remote.name.trim(),
+        createdAt = normalizeTimestamp(remote.createdAt),
+    )
+
+    /**
+     * Maps a remote playlist's ordered tracks to local track IDs for the
+     * linked `tingyu_server` source. Duplicates and order are preserved; an
+     * optional [exists] filter drops tracks that are not in the local library.
+     */
+    fun toLocalPlaylistTrackIds(
+        remoteTracks: List<ServerTrack>,
+        localSourceId: String,
+        exists: (String) -> Boolean = { true },
+    ): List<String> = remoteTracks.mapNotNull { remote ->
+        val remoteId = remote.id.trim()
+        if (remoteId.isEmpty()) return@mapNotNull null
+        val localId = TrackIds.make(localSourceId, remoteId)
+        localId.takeIf(exists)
+    }
+
+    /**
+     * The remote track ID for a local row, or null when the row does not
+     * belong to a `tingyu_server` source (the local ID is `<sourceId>::<remoteId>`).
+     */
+    fun toRemoteTrackId(track: TrackEntity, sourceKind: String?): String? {
+        if (SourceKind.fromWire(sourceKind.orEmpty()) != SourceKind.TINGYU_SERVER) return null
+        return track.filePathOrUrl.trim().takeIf { it.isNotEmpty() }
+    }
+
+    /** Maps local playlist tracks to remote track IDs, skipping non-server rows. */
+    fun toRemoteTrackIds(
+        tracks: List<TrackEntity>,
+        sourceKindBySourceId: Map<String, String>,
+    ): List<String> = tracks.mapNotNull { track ->
+        toRemoteTrackId(track, sourceKindBySourceId[track.sourceId])
+    }
+
+    /**
+     * Merge rule for `is_favorite`: the server is authoritative for its own
+     * rows while syncing, while local sources keep the local flag. The same
+     * rule applies when a remote playlist/folder change is pulled down.
+     */
+    fun mergeFavorite(existing: Boolean, incomingRemote: Boolean, isRemoteServerSource: Boolean): Boolean =
+        if (isRemoteServerSource) incomingRemote else existing
+
+    /** Normalizes an RFC3339 server timestamp to the shared microsecond layout. */
+    fun normalizeTimestamp(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val instant = Timestamps.parseUtc(trimmed) ?: return trimmed
+        return Timestamps.formatUtc(instant)
+    }
 }

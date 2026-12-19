@@ -46,8 +46,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.halunhaku.tingyu.data.db.MusicSourceEntity
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
+import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.screens.common.PlaylistPickerPanel
 import com.halunhaku.tingyu.ui.screens.common.TingyuActionRow
@@ -87,6 +89,11 @@ fun TrackActionSheet(
     val trackFlow = remember(repository, track.id) { repository.observeTrack(track.id) }
     val liveTrack by trackFlow.collectAsStateWithLifecycle(initialValue = track)
     val current = liveTrack ?: track
+    val sourcesFlow = remember(repository) { repository.observeSources() }
+    val sources by sourcesFlow.collectAsStateWithLifecycle(initialValue = emptyList<MusicSourceEntity>())
+    val isRemoteServerTrack = SourceKind.fromWire(
+        sources.firstOrNull { it.id == current.sourceId }?.kind.orEmpty(),
+    ) == SourceKind.TINGYU_SERVER
 
     var pickingPlaylist by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
@@ -185,7 +192,11 @@ fun TrackActionSheet(
                         )
                         Spacer(Modifier.width(TingyuSpace.Space8))
                         Text(
-                            text = if (busyAction == "ai") "正在进行 AI 元数据识别…" else "正在多源补全元数据与歌词…",
+                            text = when (busyAction) {
+                                "ai" -> "正在进行 AI 元数据识别…"
+                                "lyrics" -> "正在请求服务端匹配歌词…"
+                                else -> "正在多源补全元数据与歌词…"
+                            },
                             style = TingyuType.Small,
                             color = colors.textSecondary,
                         )
@@ -238,6 +249,35 @@ fun TrackActionSheet(
                                         onDismiss()
                                     }
                                     .onFailure { notifier("移除失败：${it.message ?: "未知错误"}") }
+                            }
+                        },
+                    )
+                }
+                if (isRemoteServerTrack) {
+                    TingyuActionRow(
+                        icon = Icons.Filled.TravelExplore,
+                        label = "服务端匹配歌词",
+                        supportingText = "让听屿服务端多源匹配并写回曲库",
+                        enabled = !busy,
+                        onClick = {
+                            busyAction = "lyrics"
+                            scope.launch {
+                                container.sourceCoordinator.matchRemoteLyrics(current)
+                                    .onSuccess { lyrics ->
+                                        busyAction = null
+                                        notifier(
+                                            if (lyrics.isNullOrBlank()) {
+                                                "服务端未找到新的匹配歌词"
+                                            } else {
+                                                "已从服务端匹配并保存歌词"
+                                            },
+                                        )
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        busyAction = null
+                                        notifier("服务端歌词匹配失败：${it.message ?: "未知错误"}")
+                                    }
                             }
                         },
                     )

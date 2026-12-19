@@ -66,6 +66,7 @@ import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.ui.player.NowPlayingScreen
 import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
+import com.halunhaku.tingyu.ui.screens.common.LocalTingyuServerManagerOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuSnackbar
 import com.halunhaku.tingyu.ui.screens.common.PlaybackErrorBar
 import com.halunhaku.tingyu.ui.screens.common.rememberNotifier
@@ -77,6 +78,7 @@ import com.halunhaku.tingyu.ui.screens.search.SearchScreen
 import com.halunhaku.tingyu.ui.screens.settings.SettingsScreen
 import com.halunhaku.tingyu.ui.screens.sources.QuarkSourceWizard
 import com.halunhaku.tingyu.ui.screens.sources.SourcesScreen
+import com.halunhaku.tingyu.ui.screens.sources.TingyuServerManagementOverlay
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuMotion
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
@@ -157,7 +159,9 @@ fun TingyuApp(container: AppContainer) {
     val appScope = rememberCoroutineScope()
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showQuarkWizard by rememberSaveable { mutableStateOf(false) }
+    var managerSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     val openQuarkWizard = remember { { showQuarkWizard = true } }
+    val openServerManager = remember { { sourceId: String -> managerSourceId = sourceId } }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -175,6 +179,7 @@ fun TingyuApp(container: AppContainer) {
         LocalTingyuSnackbar provides snackbarHostState,
         LocalTingyuAppScope provides appScope,
         LocalQuarkWizardOpener provides openQuarkWizard,
+        LocalTingyuServerManagerOpener provides openServerManager,
     ) {
         val notifier = rememberNotifier()
         Box(
@@ -314,6 +319,17 @@ fun TingyuApp(container: AppContainer) {
                                 .onFailure { notifier("同步失败：${it.message ?: "未知错误"}") }
                         }
                     },
+                )
+            }
+
+            // Full-screen remote Tingyu Server management center. Same root
+            // overlay pattern as the Quark wizard (safeDrawingPadding).
+            val activeManagerSourceId = managerSourceId
+            if (activeManagerSourceId != null) {
+                TingyuServerManagementOverlay(
+                    container = container,
+                    localSourceId = activeManagerSourceId,
+                    onDismiss = { managerSourceId = null },
                 )
             }
         }
