@@ -511,8 +511,8 @@ fun TingyuServerSourceDialog(
                                     .testTingyuServer(baseUrl.trim(), token.trim())
                                     .onSuccess { info ->
                                         resultIsError = false
-                                        val version = info.version.takeIf { it.isNotBlank() } ?: "未知版本"
-                                        resultMessage = "连接成功：服务端 v$version · 曲库 ${info.counts.tracks} 首"
+                                        val version = formatTingyuServerVersion(info.version)
+                                        resultMessage = "连接成功：服务端 $version · 曲库 ${info.counts.tracks} 首"
                                     }
                                     .onFailure {
                                         resultIsError = true
@@ -569,6 +569,15 @@ private sealed interface QrStatus {
  * Full-screen Quark Netdisk wizard: step 1 login (QR code or Cookie import),
  * step 2 folder picker with breadcrumb navigation.
  */
+internal fun formatTingyuServerVersion(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "未知版本"
+    if (trimmed.startsWith("v", ignoreCase = true) || trimmed.contains("-v", ignoreCase = true)) {
+        return trimmed
+    }
+    return "v$trimmed"
+}
+
 @Composable
 fun QuarkSourceWizard(
     container: AppContainer,

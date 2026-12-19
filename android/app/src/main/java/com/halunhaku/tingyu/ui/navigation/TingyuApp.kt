@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -182,12 +183,17 @@ fun TingyuApp(container: AppContainer) {
         LocalTingyuServerManagerOpener provides openServerManager,
     ) {
         val notifier = rememberNotifier()
+        val hasFullScreenOverlay = showQuarkWizard || managerSourceId != null || (showNowPlaying && hasTrack)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.canvas),
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (hasFullScreenOverlay) Modifier.clearAndSetSemantics {} else Modifier),
+            ) {
                 val compact = maxWidth < 640.dp
 
                 if (compact) {

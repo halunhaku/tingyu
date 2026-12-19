@@ -708,9 +708,9 @@ private fun MainManagerPage(
         // ---- Overview + scan ----------------------------------------------
         SectionCard(title = "服务端概览") {
             val counts = info?.counts
-            val version = info?.version?.takeIf { it.isNotBlank() } ?: "未知版本"
+            val version = formatTingyuServerVersion(info?.version)
             Text(
-                text = "听屿服务端 v$version",
+                text = "听屿服务端 $version",
                 style = TingyuType.Body,
                 color = colors.textPrimary,
             )
