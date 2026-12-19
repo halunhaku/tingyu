@@ -18,10 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Refresh
@@ -171,12 +168,10 @@ fun QuarkWebViewLogin(
         }
     }
 
+    // Insets are supplied by the full-screen Quark wizard container
+    // (safeDrawingPadding), so no extra system-bar padding is needed here.
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .imePadding()
-            .navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
     ) {
         Row(
             modifier = Modifier

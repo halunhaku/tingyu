@@ -21,11 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,6 +72,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -572,24 +572,32 @@ fun QuarkSourceWizard(
     var cookie by remember { mutableStateOf("") }
     var accountName by remember { mutableStateOf<String?>(null) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    // Hosted as an in-app full-screen overlay at the TingyuApp root instead
+    // of a separate Dialog window: MIUI/Android 17 constrains dialog windows
+    // to the inset content area while still measuring the Compose root at
+    // display height, so bottom controls were clipped behind the gesture bar.
+    // The overlay shares the activity's edge-to-edge window and real insets.
+    BackHandler {
+        if (step == 1) step = 0 else onDismiss()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
     ) {
-        BackHandler {
-            if (step == 1) step = 0 else onDismiss()
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.canvas),
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    // safeDrawing covers status bar, display cutouts, gesture
+                    // navigation bar and IME in one consistent inset.
+                    .safeDrawingPadding(),
             ) {
                 Row(
                     modifier = Modifier
@@ -654,7 +662,6 @@ fun QuarkSourceWizard(
                     }
                 }
             }
-        }
     }
 }
 
@@ -1256,7 +1263,12 @@ private fun QuarkFolderStep(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = TingyuSpace.Space20, vertical = TingyuSpace.Space12),
+                .padding(
+                    start = TingyuSpace.Space20,
+                    end = TingyuSpace.Space20,
+                    top = TingyuSpace.Space12,
+                    bottom = TingyuSpace.Space16,
+                ),
         ) {
             Text(
                 text = "当前目录：$folderPath",

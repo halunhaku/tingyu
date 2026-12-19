@@ -64,20 +64,24 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.ui.player.NowPlayingScreen
+import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuSnackbar
 import com.halunhaku.tingyu.ui.screens.common.PlaybackErrorBar
+import com.halunhaku.tingyu.ui.screens.common.rememberNotifier
 import com.halunhaku.tingyu.ui.screens.library.AlbumDetailScreen
 import com.halunhaku.tingyu.ui.screens.library.ArtistDetailScreen
 import com.halunhaku.tingyu.ui.screens.library.LibraryScreen
 import com.halunhaku.tingyu.ui.screens.library.PlaylistDetailScreen
 import com.halunhaku.tingyu.ui.screens.search.SearchScreen
 import com.halunhaku.tingyu.ui.screens.settings.SettingsScreen
+import com.halunhaku.tingyu.ui.screens.sources.QuarkSourceWizard
 import com.halunhaku.tingyu.ui.screens.sources.SourcesScreen
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuMotion
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuType
+import kotlinx.coroutines.launch
 
 /**
  * Routes. Detail routes carry Base64-URL keys (only [A-Za-z0-9_-]) so album /
@@ -152,6 +156,8 @@ fun TingyuApp(container: AppContainer) {
     val snackbarHostState = remember { SnackbarHostState() }
     val appScope = rememberCoroutineScope()
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var showQuarkWizard by rememberSaveable { mutableStateOf(false) }
+    val openQuarkWizard = remember { { showQuarkWizard = true } }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -168,7 +174,9 @@ fun TingyuApp(container: AppContainer) {
     CompositionLocalProvider(
         LocalTingyuSnackbar provides snackbarHostState,
         LocalTingyuAppScope provides appScope,
+        LocalQuarkWizardOpener provides openQuarkWizard,
     ) {
+        val notifier = rememberNotifier()
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -288,6 +296,24 @@ fun TingyuApp(container: AppContainer) {
                 NowPlayingScreen(
                     container = container,
                     onDismiss = { showNowPlaying = false },
+                )
+            }
+
+            // Full-screen Quark wizard overlay. Lives at the app root so it
+            // shares the activity's edge-to-edge window and real system-bar
+            // insets (a Dialog window is constrained/clipped on MIUI 17).
+            if (showQuarkWizard) {
+                QuarkSourceWizard(
+                    container = container,
+                    onDismiss = { showQuarkWizard = false },
+                    onAdded = { source ->
+                        notifier("已添加夸克网盘「${source.name}」，开始同步")
+                        appScope.launch {
+                            container.sourceCoordinator.syncSource(source.id)
+                                .onSuccess { count -> notifier("「${source.name}」同步完成，共 $count 首") }
+                                .onFailure { notifier("同步失败：${it.message ?: "未知错误"}") }
+                        }
+                    },
                 )
             }
         }

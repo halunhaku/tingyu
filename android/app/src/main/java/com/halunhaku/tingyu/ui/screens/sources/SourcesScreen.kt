@@ -47,6 +47,7 @@ import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
 import com.halunhaku.tingyu.ui.components.TingyuLoadingSkeleton
 import com.halunhaku.tingyu.ui.screens.common.ListUiState
+import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
 import com.halunhaku.tingyu.ui.screens.common.TingyuConfirmDialog
 import com.halunhaku.tingyu.ui.screens.common.TingyuIconButton
@@ -84,9 +85,9 @@ fun SourcesScreen(
     val syncProgress by container.sourceCoordinator.syncProgress
         .collectAsStateWithLifecycle(initialValue = emptyMap<String, SyncProgress>())
 
+    val openQuarkWizard = LocalQuarkWizardOpener.current
     var showAddSheet by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
-    var showQuarkWizard by remember { mutableStateOf(false) }
     var showTingyuServerDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<MusicSourceEntity?>(null) }
 
@@ -215,7 +216,7 @@ fun SourcesScreen(
             },
             onQuark = {
                 showAddSheet = false
-                showQuarkWizard = true
+                openQuarkWizard()
             },
             onTingyuServer = {
                 showAddSheet = false
@@ -230,17 +231,6 @@ fun SourcesScreen(
             onDismiss = { showWebDavDialog = false },
             onAdded = { source ->
                 notifier("已添加 WebDAV「${source.name}」，开始同步")
-                startSync(source)
-            },
-        )
-    }
-
-    if (showQuarkWizard) {
-        QuarkSourceWizard(
-            container = container,
-            onDismiss = { showQuarkWizard = false },
-            onAdded = { source ->
-                notifier("已添加夸克网盘「${source.name}」，开始同步")
                 startSync(source)
             },
         )

@@ -97,6 +97,12 @@ val LocalTingyuAppScope = staticCompositionLocalOf<CoroutineScope> {
     CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 }
 
+/**
+ * Opens the full-screen Quark wizard hosted at the app root so it shares the
+ * activity's edge-to-edge window and real system-bar insets.
+ */
+val LocalQuarkWizardOpener = staticCompositionLocalOf<() -> Unit> { {} }
+
 @Composable
 fun rememberNotifier(): (String) -> Unit {
     val scope = LocalTingyuAppScope.current
