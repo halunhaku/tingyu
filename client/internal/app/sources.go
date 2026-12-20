@@ -25,6 +25,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/halunhaku/tingyu/client/internal/images"
 	"github.com/halunhaku/tingyu/client/internal/library"
 	"github.com/halunhaku/tingyu/client/internal/player"
 	"github.com/halunhaku/tingyu/client/internal/sources"
@@ -37,7 +38,11 @@ func (a *application) initSources() {
 		return
 	}
 	a.creds = sources.NewCredentials(sources.Keychain{})
-	manager, err := sources.NewManager(a.lib, a.creds, sources.ManagerOptions{Logf: a.logf})
+	options := sources.ManagerOptions{Logf: a.logf}
+	if a.covers != "" {
+		options.Covers = &images.Store{Dir: a.covers}
+	}
+	manager, err := sources.NewManager(a.lib, a.creds, options)
 	if err != nil {
 		a.logf("sources: manager unavailable: %v", err)
 		return

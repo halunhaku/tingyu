@@ -112,6 +112,10 @@ func (a *application) SaveLyricText(track library.Track, text string, id uint64)
 				} else {
 					message = "歌词与已保存内容一致"
 				}
+				if err := a.syncTingyuServerLyrics(track, text, track.Lyrics); err != nil {
+					a.logf("sources: tingyu_server lyrics save %q: %v", track.Title, err)
+					message += "；同步到听屿服务端失败：" + err.Error()
+				}
 			}
 		}
 		a.updateWindow(func() { a.model.State().LyricsSaved(id, message, success) })

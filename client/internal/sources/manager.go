@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/halunhaku/tingyu/client/internal/images"
 	"github.com/halunhaku/tingyu/client/internal/library"
 )
 
@@ -26,7 +27,11 @@ type ManagerOptions struct {
 	HTTP           *http.Client
 	WebDAVRetry    Retry
 	WebDAVThrottle time.Duration
-	Logf           func(string, ...any)
+	// Covers is the content-addressed cover cache a tingyu_server scan writes
+	// downloaded artwork into, so the desktop UI and media session have local
+	// cover files like any other source.
+	Covers *images.Store
+	Logf   func(string, ...any)
 }
 
 // Manager is the source layer's entry point for the app.
@@ -40,6 +45,7 @@ type Manager struct {
 
 	webdavRetry    Retry
 	webdavThrottle time.Duration
+	covers         *images.Store
 
 	mu       sync.Mutex
 	adapters map[string]adapterEntry
@@ -84,6 +90,7 @@ func NewManager(lib *library.Library, creds *Credentials, options ManagerOptions
 		logf:           options.Logf,
 		webdavRetry:    options.WebDAVRetry,
 		webdavThrottle: options.WebDAVThrottle,
+		covers:         options.Covers,
 		adapters:       map[string]adapterEntry{},
 	}, nil
 }
@@ -101,7 +108,7 @@ func (m *Manager) QRLogin() *QuarkQRLogin { return m.qr }
 // Adapter returns the adapter for source, building or reusing it.
 func (m *Manager) Adapter(ctx context.Context, source library.Source) (Adapter, error) {
 	switch source.Kind {
-	case KindWebDAV, KindQuark:
+	case KindWebDAV, KindQuark, KindTingyuServer:
 	case KindLocal:
 		return nil, newError(KindOther, "本地来源不属于远端来源层")
 	default:
@@ -185,6 +192,22 @@ func (m *Manager) build(source library.Source) (Adapter, error) {
 			FolderFID: source.QuarkFolderFID,
 			Logf:      m.logf,
 		}), nil
+	case KindTingyuServer:
+		token, found, err := m.creds.TingyuServerToken(source.ID)
+		if err != nil {
+			return nil, wrapError(KindOther, err, "读取听屿服务端令牌失败")
+		}
+		if !found || token == "" {
+			return nil, newError(KindAuth, "听屿服务端访问令牌未保存，请更新令牌后重试")
+		}
+		return NewTingyuServer(TingyuServerOptions{
+			SourceID: source.ID,
+			BaseURL:  source.ServerURL,
+			Token:    token,
+			HTTP:     m.http,
+			Covers:   m.covers,
+			Logf:     m.logf,
+		})
 	}
 	return nil, newError(KindOther, "未知的来源类型：%s", source.Kind)
 }
@@ -201,6 +224,7 @@ func (m *Manager) fingerprint(source library.Source) string {
 		source.WebDAVUsername,
 		source.WebDAVRootPath,
 		source.QuarkFolderFID,
+		source.ServerURL,
 		strconv.FormatUint(epoch, 10),
 	}, "\x00")
 }
@@ -226,6 +250,12 @@ func (m *Manager) Resolve(ctx context.Context, track library.Track) (Playable, e
 	scheme := strings.ToLower(path[:strings.Index(path, "://")])
 	switch scheme {
 	case "quark":
+		adapter, _, err := m.AdapterFor(ctx, track.SourceID)
+		if err != nil {
+			return Playable{}, err
+		}
+		return adapter.Open(ctx, path)
+	case "tingyu":
 		adapter, _, err := m.AdapterFor(ctx, track.SourceID)
 		if err != nil {
 			return Playable{}, err

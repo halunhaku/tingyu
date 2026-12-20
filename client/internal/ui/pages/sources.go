@@ -52,6 +52,9 @@ func Sources(d components.Design, s *model.State) {
 					a.LoginQuark(s.SourceForm().Values())
 				}
 			})
+			m.Item("听屿服务端…").OnClick(func() {
+				s.OpenSourceForm(model.SourceKindTingyuServer, "")
+			})
 		})
 	}
 	view := sourcesView(s)
@@ -74,7 +77,7 @@ func Sources(d components.Design, s *model.State) {
 				_ = s.DataVersion()
 				if len(s.Sources()) == 0 {
 					components.Empty(d, components.IconFolder, "还没有音乐来源",
-						"添加一个本地目录、一个 WebDAV 目录或登录夸克网盘。", func() {
+						"添加一个本地目录、WebDAV、夸克网盘，或接入你的听屿服务端。", func() {
 							AddDirectoryButton(d, s)
 						})
 					return
@@ -182,7 +185,7 @@ func sourceCard(d components.Design, s *model.State, view *sourcesPage, source l
 				ui.Icon(components.IconMore).Style(style.FontSize(tokens.IconCompact), style.TextColor(d.P.TextSecondary))
 			})
 			more.Menu(func(m *ui.Menu) {
-				if source.Kind == model.SourceKindQuark || source.Kind == model.SourceKindWebDAV {
+				if source.Kind == model.SourceKindQuark || source.Kind == model.SourceKindWebDAV || source.Kind == model.SourceKindTingyuServer {
 					m.Item("重新登录…").OnClick(func() {
 						startSourceRelogin(s, source)
 					})
@@ -245,7 +248,7 @@ func sourceInfoPanel(d components.Design) {
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(d.P.Border))
 		ui.Box().Style(style.Height(tokens.Space8))
 		d.Text(tokens.NumSm, "可添加的类型").Style(style.TextColor(d.P.TextTertiary))
-		d.Text(tokens.Small, "本地目录 · WebDAV · 夸克网盘").Style(style.TextColor(d.P.TextSecondary))
+		d.Text(tokens.Small, "本地目录 · WebDAV · 夸克网盘 · 听屿服务端").Style(style.TextColor(d.P.TextSecondary))
 	})
 }
 
@@ -286,6 +289,8 @@ func sourceKindLabel(kind string) string {
 		return "夸克网盘"
 	case model.SourceKindWebDAV:
 		return "WebDAV"
+	case model.SourceKindTingyuServer:
+		return "听屿服务端"
 	default:
 		return "本地目录"
 	}
@@ -295,6 +300,8 @@ func sourceTarget(source library.Source) string {
 	switch {
 	case source.Kind == model.SourceKindWebDAV && source.WebDAVURL != "":
 		return source.WebDAVURL
+	case source.Kind == model.SourceKindTingyuServer && source.ServerURL != "":
+		return source.ServerURL
 	case source.Kind == model.SourceKindQuark:
 		folder := source.QuarkFolderPath
 		if folder == "" {
@@ -407,12 +414,22 @@ func sourceForm(d components.Design, s *model.State) {
 			if form.Kind == model.SourceKindQuark {
 				title = "登录夸克网盘"
 			}
+			if form.Kind == model.SourceKindTingyuServer {
+				title = "添加听屿服务端"
+			}
 			if form.Editing != "" {
 				title = "重新登录：" + firstNonEmpty(form.Name, "来源")
+				if form.Kind == model.SourceKindTingyuServer {
+					title = "更新听屿服务端令牌：" + firstNonEmpty(form.Name, "来源")
+				}
 			}
 			d.Text(tokens.Body, title).Style(style.TextColor(d.P.TextPrimary))
 
-			sourceField(d, "名称", "可选，例如「家里的群晖」", &form.Name, s.OverlayVersion)
+			nameHint := "可选，例如「家里的群晖」"
+			if form.Kind == model.SourceKindTingyuServer {
+				nameHint = "可选，例如「家里的软路由」"
+			}
+			sourceField(d, "名称", nameHint, &form.Name, s.OverlayVersion)
 			if form.Kind == model.SourceKindWebDAV {
 				sourceField(d, "地址", "https://dav.jianguoyun.com/dav/", &form.URL, s.OverlayVersion)
 				sourceField(d, "账号", "登录名", &form.Username, s.OverlayVersion)
@@ -427,6 +444,22 @@ func sourceForm(d components.Design, s *model.State) {
 						if a := s.SourceActionsOf(); a != nil {
 							a.CancelSourceLogin()
 						}
+						s.CloseSourceForm()
+					})
+				})
+			} else if form.Kind == model.SourceKindTingyuServer {
+				sourceField(d, "服务器地址", "http://100.84.76.16:8787", &form.URL, s.OverlayVersion)
+				sourceSecretField(d, "访问令牌", "只写入系统钥匙串；修改地址时可留空保留原令牌", &form.ServerToken, s.OverlayVersion)
+				ui.Row().Style(style.Gap(tokens.Space8)).Children(func() {
+					d.Button("保存并同步").Disabled(func() bool {
+						_ = s.OverlayVersion()
+						return form.Busy
+					}).OnClick(func() {
+						if a := s.TingyuServerActionsOf(); a != nil {
+							a.AddTingyuServerSource(form.Values())
+						}
+					})
+					d.Button("取消").OnClick(func() {
 						s.CloseSourceForm()
 					})
 				})
@@ -511,6 +544,16 @@ func sourceField(d components.Design, label, hint string, value *string, sync fu
 	ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
 		d.Text(tokens.Overline, label).Style(style.TextColor(d.P.TextTertiary))
 		ui.TextInput(sig).Placeholder(hint).OnChange(func() {
+			*value = sig.Peek()
+		}).Label(label).Style(style.Width(style.Fill))
+	})
+}
+
+func sourceSecretField(d components.Design, label, hint string, value *string, sync func() uint64) {
+	sig := components.BindString(value, sync)
+	ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+		d.Text(tokens.Overline, label).Style(style.TextColor(d.P.TextTertiary))
+		ui.TextInput(sig).Password(true).Placeholder(hint).OnChange(func() {
 			*value = sig.Peek()
 		}).Label(label).Style(style.Width(style.Fill))
 	})

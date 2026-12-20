@@ -68,6 +68,12 @@ func (a *application) applyUpdate(update player.Update) {
 	if a.recoverer != nil {
 		a.recoverer.Handle(update)
 	}
+	if update.Track != nil {
+		a.maybeFetchRemoteLyrics(*update.Track)
+		if update.Snapshot.Playing {
+			a.reportServerPlayed(*update.Track, update.Snapshot.Duration)
+		}
+	}
 }
 
 // logLatency reports click-to-sound. The clock starts in PlayTracks (the same

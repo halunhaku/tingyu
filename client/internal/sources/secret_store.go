@@ -102,8 +102,9 @@ func (c *Credentials) Epoch() uint64 { return c.epoch.Load() }
 
 // Key names are the Flutter client's account names (secure_store.dart's
 // accountFor), so a future migration of Keychain items would line up.
-func webDAVPasswordKey(sourceID string) string { return "webdav_password_" + sourceID }
-func quarkCookieKey(sourceID string) string    { return "quark_cookie_" + sourceID }
+func webDAVPasswordKey(sourceID string) string    { return "webdav_password_" + sourceID }
+func quarkCookieKey(sourceID string) string       { return "quark_cookie_" + sourceID }
+func tingyuServerTokenKey(sourceID string) string { return "tingyu_server_token_" + sourceID }
 
 // WebDAVPassword returns the stored password and whether it exists.
 func (c *Credentials) WebDAVPassword(sourceID string) (string, bool, error) {
@@ -135,6 +136,22 @@ func (c *Credentials) DeleteQuarkCookie(sourceID string) error {
 func (c *Credentials) DeleteWebDAVPassword(sourceID string) error {
 	c.epoch.Add(1)
 	return c.store.Delete(webDAVPasswordKey(sourceID))
+}
+
+// TingyuServerToken returns the stored access token of a tingyu_server source.
+func (c *Credentials) TingyuServerToken(sourceID string) (string, bool, error) {
+	return c.read(tingyuServerTokenKey(sourceID))
+}
+
+// SetTingyuServerToken stores the access token for a tingyu_server source.
+func (c *Credentials) SetTingyuServerToken(sourceID, token string) error {
+	return c.write(tingyuServerTokenKey(sourceID), token)
+}
+
+// DeleteTingyuServerToken removes a source's access token.
+func (c *Credentials) DeleteTingyuServerToken(sourceID string) error {
+	c.epoch.Add(1)
+	return c.store.Delete(tingyuServerTokenKey(sourceID))
 }
 
 func (c *Credentials) read(key string) (string, bool, error) {

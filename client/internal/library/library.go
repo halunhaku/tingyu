@@ -99,9 +99,11 @@ type Source struct {
 	QuarkFolderFID   string
 	QuarkFolderPath  string
 	QuarkAccountName string
-	SyncStatus       string
-	LastSyncedAt     time.Time
-	TrackCount       int64
+	// ServerURL is the base URL of a tingyu_server source (other kinds empty).
+	ServerURL    string
+	SyncStatus   string
+	LastSyncedAt time.Time
+	TrackCount   int64
 }
 
 // DataDir returns the directory holding library.sqlite: TINGYU_DATA_DIR
@@ -368,20 +370,28 @@ func (l *Library) Sources(ctx context.Context) ([]Source, error) {
 	if hasPath {
 		folderPath = "quark_folder_path"
 	}
+	serverURL := "NULL"
+	hasServerURL, err := hasColumn(ctx, l.db, "music_sources", "server_url")
+	if err != nil {
+		return nil, err
+	}
+	if hasServerURL {
+		serverURL = "server_url"
+	}
 	query := fmt.Sprintf(`
 SELECT id, name, kind, local_folder_path,
        webdav_url, webdav_username, webdav_root_path,
        quark_folder_fid, quark_account_name,
-       sync_status, last_synced_at, track_count, %s
-FROM music_sources ORDER BY name COLLATE NOCASE, id`, folderPath)
+       sync_status, last_synced_at, track_count, %s, %s
+FROM music_sources ORDER BY name COLLATE NOCASE, id`, folderPath, serverURL)
 	rows, err := l.db.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("library: query sources: %w", err)
 	}
 	out := make([]Source, 0, len(rows.Values))
 	for _, value := range rows.Values {
-		if len(value) != 13 {
-			return nil, fmt.Errorf("library: source row has %d columns, want 13", len(value))
+		if len(value) != 14 {
+			return nil, fmt.Errorf("library: source row has %d columns, want 14", len(value))
 		}
 		source := Source{
 			ID:               stringValue(value[0]),
@@ -393,6 +403,7 @@ FROM music_sources ORDER BY name COLLATE NOCASE, id`, folderPath)
 			WebDAVRootPath:   stringValue(value[6]),
 			QuarkFolderFID:   stringValue(value[7]),
 			QuarkFolderPath:  stringValue(value[12]),
+			ServerURL:        stringValue(value[13]),
 			QuarkAccountName: stringValue(value[8]),
 			SyncStatus:       stringValue(value[9]),
 			TrackCount:       int64Value(value[11]),
@@ -431,8 +442,8 @@ func (l *Library) UpsertSource(ctx context.Context, source Source) error {
 		   (id, name, kind, local_folder_path,
 		    webdav_url, webdav_username, webdav_root_path,
 		    quark_folder_fid, quark_account_name,
-		    sync_status, last_synced_at, track_count, quark_folder_path)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		    sync_status, last_synced_at, track_count, quark_folder_path, server_url)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name = excluded.name,
 		   kind = excluded.kind,
@@ -443,6 +454,7 @@ func (l *Library) UpsertSource(ctx context.Context, source Source) error {
 		   quark_folder_fid = excluded.quark_folder_fid,
 		   quark_folder_path = excluded.quark_folder_path,
 		   quark_account_name = excluded.quark_account_name,
+		   server_url = excluded.server_url,
 		   sync_status = excluded.sync_status,
 		   last_synced_at = COALESCE(excluded.last_synced_at, music_sources.last_synced_at),
 		   track_count = excluded.track_count`,
@@ -450,7 +462,8 @@ func (l *Library) UpsertSource(ctx context.Context, source Source) error {
 		nullableString(source.WebDAVURL), nullableString(source.WebDAVUsername),
 		nullableString(source.WebDAVRootPath), nullableString(source.QuarkFolderFID),
 		nullableString(source.QuarkAccountName), source.SyncStatus,
-		nullableTime(source.LastSyncedAt), source.TrackCount, nullableString(source.QuarkFolderPath))
+		nullableTime(source.LastSyncedAt), source.TrackCount,
+		nullableString(source.QuarkFolderPath), nullableString(source.ServerURL))
 	if err != nil {
 		return fmt.Errorf("library: upsert source %s: %w", source.ID, err)
 	}

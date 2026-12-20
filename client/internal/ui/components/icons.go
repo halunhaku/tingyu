@@ -63,6 +63,8 @@ func SourceIcon(kind string) *ui.SVG {
 	switch kind {
 	case "webdav":
 		return IconWebDAV
+	case "tingyu_server":
+		return IconWebDAV
 	case "quark":
 		return IconCloud
 	default:

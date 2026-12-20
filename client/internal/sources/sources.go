@@ -26,9 +26,10 @@ import (
 
 // Source kinds, matching music_sources.kind as the Flutter client writes it.
 const (
-	KindLocal  = "local"
-	KindWebDAV = "webdav"
-	KindQuark  = "quark"
+	KindLocal        = "local"
+	KindWebDAV       = "webdav"
+	KindQuark        = "quark"
+	KindTingyuServer = "tingyu_server"
 )
 
 // Scan limits. WebDAV keeps the Flutter client's defaults (8/5000); Quark

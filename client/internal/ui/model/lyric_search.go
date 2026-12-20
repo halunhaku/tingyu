@@ -33,6 +33,7 @@ func (s *State) OpenLyricSearch(track library.Track) {
 		track.Lyrics = text
 	}
 	s.lyricSearch = LyricSearchState{RequestID: s.lyricSearch.RequestID + 1, Open: true, Track: track, Title: track.Title, Artist: track.Artist, Album: track.Album, Selected: -1, Text: track.Lyrics}
+	s.RequestRemoteLyrics(&s.lyricSearch.Track)
 	s.BumpOverlay()
 	s.SearchLyrics()
 }

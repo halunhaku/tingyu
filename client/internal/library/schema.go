@@ -94,6 +94,7 @@ var createStatements = []string{
 		"quark_folder_fid" TEXT NULL,
 		"quark_folder_path" TEXT NULL,
 		"quark_account_name" TEXT NULL,
+		"server_url" TEXT NULL,
 		"sync_status" TEXT NOT NULL DEFAULT '未同步',
 		"last_synced_at" TEXT NULL,
 		"track_count" INTEGER NOT NULL DEFAULT 0,
@@ -180,6 +181,7 @@ var nullableColumns = []struct{ table, column, kind string }{
 	{"music_sources", "quark_folder_fid", "TEXT"},
 	{"music_sources", "quark_folder_path", "TEXT"},
 	{"music_sources", "quark_account_name", "TEXT"},
+	{"music_sources", "server_url", "TEXT"},
 	{"music_sources", "last_synced_at", "TEXT"},
 }
 

@@ -891,6 +891,7 @@ func (s *State) OpenStage() {
 	s.page = PageStage
 	s.stage.Open = true
 	s.stage.Panel = 0
+	s.RequestRemoteLyrics(s.player.Track)
 	s.syncPage()
 }
 

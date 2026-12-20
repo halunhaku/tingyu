@@ -16,8 +16,9 @@ import (
 
 // Source kinds, mirroring the strings in music_sources.kind.
 const (
-	SourceKindWebDAV = "webdav"
-	SourceKindQuark  = "quark"
+	SourceKindWebDAV       = "webdav"
+	SourceKindQuark        = "quark"
+	SourceKindTingyuServer = "tingyu_server"
 )
 
 // SourceFormValues is what the form holds when a button is pressed. Passing it
@@ -34,6 +35,7 @@ type SourceFormValues struct {
 	Username      string
 	Password      string
 	Cookie        string
+	ServerToken   string
 }
 
 // SourceForm is the add/re-login panel.
@@ -53,6 +55,7 @@ type SourceForm struct {
 	Username      string
 	Password      string
 	Cookie        string
+	ServerToken   string
 	Busy          bool
 	Message       string
 	// QR is the rendered QR code and QRPhase its state sentence.
@@ -74,6 +77,77 @@ type SourceActions interface {
 func (s *State) SourceActionsOf() SourceActions {
 	actions, _ := s.actions.(SourceActions)
 	return actions
+}
+
+// TingyuServerActions is the optional action for adding or re-logging in a
+// tingyu_server source. It is separate from SourceActions so existing test
+// fakes and local-only models keep compiling unchanged.
+type TingyuServerActions interface {
+	AddTingyuServerSource(values SourceFormValues)
+}
+
+// TingyuServerActionsOf returns the tingyu_server actions when installed.
+func (s *State) TingyuServerActionsOf() TingyuServerActions {
+	actions, _ := s.actions.(TingyuServerActions)
+	return actions
+}
+
+// RemoteLyricActions lets the app lazily fetch server-side lyrics for a
+// tingyu_server track whose local cache is empty.
+type RemoteLyricActions interface {
+	LoadRemoteLyrics(track library.Track)
+}
+
+func (s *State) remoteLyricActions() RemoteLyricActions {
+	actions, _ := s.actions.(RemoteLyricActions)
+	return actions
+}
+
+func (s *State) trackIsTingyuServer(track library.Track) bool {
+	if strings.HasPrefix(track.FilePath, "tingyu://") {
+		return true
+	}
+	for _, source := range s.sources {
+		if source.ID == track.SourceID {
+			return source.Kind == SourceKindTingyuServer
+		}
+	}
+	return false
+}
+
+// RequestRemoteLyrics asks the app to fetch server lyrics when a remote track
+// has none cached locally.
+func (s *State) RequestRemoteLyrics(track *library.Track) {
+	if track == nil || strings.TrimSpace(track.Lyrics) != "" || !s.trackIsTingyuServer(*track) {
+		return
+	}
+	if _, ok := s.lyricOverrides[track.ID]; ok {
+		return
+	}
+	if actions := s.remoteLyricActions(); actions != nil {
+		actions.LoadRemoteLyrics(*track)
+	}
+}
+
+// SetRemoteLyrics stores fetched server lyrics in the in-memory override so
+// the stage and lyrics page show them immediately.
+func (s *State) SetRemoteLyrics(trackID, lyrics string) {
+	if trackID == "" || strings.TrimSpace(lyrics) == "" {
+		return
+	}
+	if s.lyricOverrides == nil {
+		s.lyricOverrides = map[string]string{}
+	}
+	s.lyricOverrides[trackID] = lyrics
+	if s.player.Track != nil && s.player.Track.ID == trackID {
+		track := *s.player.Track
+		track.Lyrics = lyrics
+		s.player.Track = &track
+	}
+	if s.lyricSearch.Open && s.lyricSearch.Track.ID == trackID {
+		s.lyricSearch.Track.Lyrics = lyrics
+	}
+	s.Invalidate()
 }
 
 // SourceForm returns the form for the view to edit in place.
@@ -102,6 +176,9 @@ func (s *State) OpenSourceForm(kind, editing string) {
 			if source.Kind == SourceKindWebDAV {
 				form.URL = source.WebDAVURL
 				form.Username = source.WebDAVUsername
+			}
+			if source.Kind == SourceKindTingyuServer {
+				form.URL = source.ServerURL
 			}
 			break
 		}
@@ -161,7 +238,7 @@ func (s *State) ClearSourceError(sourceID string) {
 // SourceNeedsRelogin reports whether a remote source has a live credential
 // error or a persisted sync status that asks the user to log in again.
 func (s *State) SourceNeedsRelogin(source library.Source) bool {
-	if source.Kind != SourceKindQuark && source.Kind != SourceKindWebDAV {
+	if source.Kind != SourceKindQuark && source.Kind != SourceKindWebDAV && source.Kind != SourceKindTingyuServer {
 		return false
 	}
 	if s.SourceError(source.ID) != "" {
@@ -175,13 +252,13 @@ func (s *State) SourceNeedsRelogin(source library.Source) bool {
 // mentions re-login), so any page's error bar can jump straight to re-login.
 func (s *State) FirstErrorSource() (library.Source, bool) {
 	for _, src := range s.sources {
-		if (src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV) && s.SourceError(src.ID) != "" {
+		if (src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV || src.Kind == SourceKindTingyuServer) && s.SourceError(src.ID) != "" {
 			return src, true
 		}
 	}
 	if statusNeedsRelogin(s.Error()) {
 		for _, src := range s.sources {
-			if src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV {
+			if src.Kind == SourceKindQuark || src.Kind == SourceKindWebDAV || src.Kind == SourceKindTingyuServer {
 				return src, true
 			}
 		}
@@ -206,12 +283,13 @@ func statusNeedsRelogin(text string) bool {
 func (f SourceForm) Values() SourceFormValues {
 	return SourceFormValues{
 		Token: f.Token, FolderRequest: f.FolderRequest, FolderFID: f.CurrentFolder().FID, FolderPath: f.FolderPath(), AccountName: f.AccountName,
-		Editing:  f.Editing,
-		Name:     f.Name,
-		URL:      f.URL,
-		Username: f.Username,
-		Password: f.Password,
-		Cookie:   f.Cookie,
+		Editing:     f.Editing,
+		Name:        f.Name,
+		URL:         f.URL,
+		Username:    f.Username,
+		Password:    f.Password,
+		Cookie:      f.Cookie,
+		ServerToken: f.ServerToken,
 	}
 }
 

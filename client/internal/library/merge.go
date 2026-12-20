@@ -50,6 +50,9 @@ type ScannedTrack struct {
 	CoverArtPath  string // content-addressed file name inside covers/
 	CoverArtURL   string
 	Lyrics        string
+	// IsFavorite is the server's favourite flag for a tingyu_server scan; it
+	// is authoritative only for that source kind.
+	IsFavorite bool
 }
 
 // MergeResult counts what a merge changed.
@@ -82,9 +85,11 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 	}
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	if err := l.requireSourceExists(ctx, sourceID); err != nil {
+	kind, err := l.requireSourceExists(ctx, sourceID)
+	if err != nil {
 		return MergeResult{}, err
 	}
+	serverAuthoritative := kind == "tingyu_server"
 	existing, err := l.sourceTracks(ctx, sourceID)
 	if err != nil {
 		return MergeResult{}, err
@@ -114,7 +119,13 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 			result.Added++
 			continue
 		}
-		merged, changed := withFileFacts(old.row, incoming)
+		var merged Track
+		var changed bool
+		if serverAuthoritative {
+			merged, changed = withServerFacts(old.row, incoming)
+		} else {
+			merged, changed = withFileFacts(old.row, incoming)
+		}
 		if !changed {
 			continue
 		}
@@ -150,15 +161,15 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 // requireSourceExists refuses a merge for a deleted/unknown source instead of
 // inserting orphan tracks. Callers hold writeMu so the check is atomic with
 // the merge transaction relative to DeleteSource.
-func (l *Library) requireSourceExists(ctx context.Context, sourceID string) error {
-	rows, err := l.db.Query(ctx, `SELECT 1 FROM music_sources WHERE id = ?`, sourceID)
+func (l *Library) requireSourceExists(ctx context.Context, sourceID string) (string, error) {
+	rows, err := l.db.Query(ctx, `SELECT kind FROM music_sources WHERE id = ?`, sourceID)
 	if err != nil {
-		return fmt.Errorf("library: check source %s: %w", sourceID, err)
+		return "", fmt.Errorf("library: check source %s: %w", sourceID, err)
 	}
 	if len(rows.Values) == 0 {
-		return fmt.Errorf("library: source %s not found; refusing to merge orphan tracks", sourceID)
+		return "", fmt.Errorf("library: source %s not found; refusing to merge orphan tracks", sourceID)
 	}
-	return nil
+	return stringValue(rows.Values[0][0]), nil
 }
 
 func (l *Library) sourceTracks(ctx context.Context, sourceID string) ([]existingTrack, error) {
@@ -192,7 +203,7 @@ func insertTrack(id, sourceID string, incoming ScannedTrack, now time.Time) sqld
 		   file_format, file_path_or_url, file_size,
 		   etag, last_modified, cover_art_path, cover_art_url, lyrics,
 		   is_favorite, date_added, play_count, last_played_at)
-		  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, 0, NULL)`,
+		  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, NULL)`,
 		Args: []any{
 			id, sourceID, incoming.Title, nonEmpty(incoming.Artist, UnknownArtist),
 			nonEmpty(incoming.Album, UnknownAlbum), durationSeconds(incoming.Duration),
@@ -202,7 +213,7 @@ func insertTrack(id, sourceID string, incoming ScannedTrack, now time.Time) sqld
 			nonEmpty(incoming.FileFormat, "mp3"), incoming.FilePathOrURL, incoming.FileSize,
 			nullableTime(incoming.LastModified), nullableString(incoming.CoverArtPath),
 			nullableString(incoming.CoverArtURL), nullableString(incoming.Lyrics),
-			formatTime(now),
+			boolInt(incoming.IsFavorite), formatTime(now),
 		},
 	}
 }
@@ -285,13 +296,60 @@ func withFileFacts(old Track, incoming ScannedTrack) (Track, bool) {
 	return merged, changed
 }
 
+// withServerFacts merges a tingyu_server scan: the server library is the
+// authority for metadata and favourites (a metadata enrichment performed on
+// the router must reach the desktop), while the local lyrics cache and play
+// stats stay protected like any other source.
+func withServerFacts(old Track, incoming ScannedTrack) (Track, bool) {
+	merged, changed := withFileFacts(old, incoming)
+	if strings.TrimSpace(incoming.Title) != "" && merged.Title != incoming.Title {
+		merged.Title = incoming.Title
+		changed = true
+	}
+	if strings.TrimSpace(incoming.Artist) != "" && merged.Artist != incoming.Artist {
+		merged.Artist = incoming.Artist
+		changed = true
+	}
+	if strings.TrimSpace(incoming.Album) != "" && merged.Album != incoming.Album {
+		merged.Album = incoming.Album
+		changed = true
+	}
+	if incoming.Duration > 0 && merged.Duration != incoming.Duration {
+		merged.Duration = incoming.Duration
+		changed = true
+	}
+	// A failed cover download leaves the incoming path empty: keep the local
+	// cached cover rather than clearing it on every transient failure.
+	if strings.TrimSpace(incoming.CoverArtPath) != "" && merged.CoverArtPath != incoming.CoverArtPath {
+		merged.CoverArtPath = incoming.CoverArtPath
+		changed = true
+	}
+	if merged.CoverArtURL != incoming.CoverArtURL {
+		merged.CoverArtURL = incoming.CoverArtURL
+		changed = true
+	}
+	if merged.IsFavorite != incoming.IsFavorite {
+		merged.IsFavorite = incoming.IsFavorite
+		changed = true
+	}
+	return merged, changed
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
 func updateTrack(track Track) sqldb.Statement {
 	return sqldb.Statement{
 		SQL: `UPDATE tracks SET
 		  title = ?, artist = ?, album = ?, duration = ?,
 		  track_number = ?, disc_number = ?, year = ?, genre = ?,
 		  bitrate = ?, sample_rate = ?, file_format = ?, file_size = ?,
-		  last_modified = ?, cover_art_path = ?, cover_art_url = ?, lyrics = ?
+		  last_modified = ?, cover_art_path = ?, cover_art_url = ?, lyrics = ?,
+		  is_favorite = ?
 		 WHERE id = ?`,
 		Args: []any{
 			track.Title, track.Artist, track.Album, durationSeconds(track.Duration),
@@ -301,7 +359,7 @@ func updateTrack(track Track) sqldb.Statement {
 			nonEmpty(track.FileFormat, "mp3"), track.FileSize,
 			nullableTime(track.LastModified), nullableString(track.CoverArtPath),
 			nullableString(track.CoverArtURL), nullableString(track.Lyrics),
-			track.ID,
+			boolInt(track.IsFavorite), track.ID,
 		},
 	}
 }

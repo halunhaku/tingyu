@@ -262,7 +262,7 @@ func librarySettings(d components.Design, s *model.State) {
 			})
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(d.P.Border))
 			ui.Column().Style(style.Padding(tokens.Space20, tokens.Space20), style.Gap(tokens.Space10)).Children(func() {
-				d.Text(tokens.Small, "同步会扫描本地目录；WebDAV 与夸克网盘在来源页各自同步。").
+				d.Text(tokens.Small, "同步会扫描本地目录；WebDAV、夸克网盘与听屿服务端在来源页各自同步。").
 					Style(style.TextColor(d.P.TextTertiary), style.Wrap(true))
 				ui.Row().Style(style.Gap(tokens.Space8), style.Wrap(true)).Children(func() {
 					AddDirectoryButton(d, s)
@@ -285,7 +285,7 @@ func sourceSettings(d components.Design, s *model.State) {
 		_ = s.DataVersion()
 		settingsCard(d, func() {
 			ui.Column().Style(style.Padding(tokens.Space20, tokens.Space20), style.Gap(tokens.Space10)).Children(func() {
-				d.Text(tokens.Small, "本地目录、WebDAV 与夸克网盘；登录凭据只存系统钥匙串。").
+				d.Text(tokens.Small, "本地目录、WebDAV、夸克网盘与听屿服务端；登录凭据只存系统钥匙串。").
 					Style(style.TextColor(d.P.TextTertiary), style.Wrap(true))
 				if len(s.Sources()) == 0 {
 					d.Text(tokens.Small, "还没有来源。到来源页添加一个本地音乐目录。").

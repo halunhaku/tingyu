@@ -88,6 +88,12 @@ type application struct {
 	sourceSyncSeq     atomic.Uint64
 	sourceSyncActive  uint64
 
+	// tingyu_server write-through and lazy-lyrics bookkeeping.
+	remoteLyricMu        sync.Mutex
+	remoteLyricInflight  map[string]bool
+	remoteLyricLoaded    map[string]bool
+	reportedServerPlayID string
+
 	scanning   atomic.Bool
 	scanCancel atomic.Bool
 	quitting   atomic.Bool
@@ -455,6 +461,9 @@ func (a *application) SetFavorite(track library.Track, favorite bool) {
 		if err := a.lib.SetFavorite(ctx, track.ID, favorite); err != nil {
 			return err
 		}
+		// A tingyu_server track writes the same flag through to the server;
+		// a network failure is logged and never undoes the local toggle.
+		a.syncTingyuServerFavorite(track, favorite)
 		// The status follows the write, not the click: a refused write (a
 		// read-only copy) must not look like a success.
 		status := "已取消收藏「" + track.Title + "」"
@@ -561,6 +570,12 @@ func (a *application) DeleteSource(source library.Source) {
 		case model.SourceKindQuark:
 			if a.creds != nil {
 				if err := a.creds.DeleteQuarkCookie(source.ID); err != nil {
+					a.logf("source: delete credential of %q: %v", source.ID, err)
+				}
+			}
+		case model.SourceKindTingyuServer:
+			if a.creds != nil {
+				if err := a.creds.DeleteTingyuServerToken(source.ID); err != nil {
 					a.logf("source: delete credential of %q: %v", source.ID, err)
 				}
 			}
