@@ -44,6 +44,10 @@ type Syncer struct {
 	Lib     *library.Library
 	Manager *Manager
 	Logf    func(string, ...any)
+	// Shutdown is the host server's lifecycle context (optional). When it is
+	// cancelled, the merge write phase gets only a short 3s grace period so it
+	// ends before the database is closed.
+	Shutdown context.Context
 }
 
 // Sync scans source and merges the facts into the library. An error means the
@@ -88,8 +92,9 @@ func (s *Syncer) Sync(ctx context.Context, source library.Source, progress Progr
 	// cancelled the scan: the cancellation stops enumeration, not the merge of
 	// what was already found (and the snapshot is non-authoritative, so nothing
 	// is deleted). A detached, bounded context is what makes the count in the
-	// "已取消" status trustworthy.
-	writeCtx, stopWrites := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	// "已取消" status trustworthy; on host shutdown the grace period shrinks to
+	// 3 seconds so the merge ends before lib.Close().
+	writeCtx, stopWrites := s.writeContext(ctx)
 	defer stopWrites()
 	merge, mergeErr := s.Lib.MergeScan(writeCtx, source.ID, result.Tracks, result.Authoritative())
 	if mergeErr != nil {
@@ -121,6 +126,26 @@ func (s *Syncer) Sync(ctx context.Context, source library.Source, progress Progr
 			merge.Added, merge.Updated, merge.Removed, count)
 	}
 	return outcome, nil
+}
+
+func (s *Syncer) writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	if s.Shutdown == nil {
+		return writeCtx, cancel
+	}
+	stop := context.AfterFunc(s.Shutdown, func() {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-writeCtx.Done():
+		}
+	})
+	return writeCtx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // recordFailure stores the failure sentence on the source row, the way

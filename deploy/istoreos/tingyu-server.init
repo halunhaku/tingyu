@@ -22,11 +22,53 @@ start_service() {
 	fi
 
 	procd_open_instance tingyu-server
-	# 由 shell 读取 env 文件后 exec 二进制，procd 跟踪的仍是 tingyu-server 进程；
-	# env 文件使用 KEY="value" 形式（POSIX shell 语法），支持 # 注释。
-	procd_set_param command /bin/sh -c "set -a; . '$ENV_FILE'; set +a; exec '$PROG'"
+	# 不直接 source env 文件（避免 root shell 执行任意代码）：仅按白名单读取
+	# KEY=VALUE 形式的 TINGYU_* 配置并传给 procd，支持 # 注释与引号。
+	set --
+	data_dir=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=$(printf '%s' "$line" | tr -d '\r')
+		case "$line" in
+		''|'#'*) continue ;;
+		esac
+		key=${line%%=*}
+		[ "$key" = "$line" ] && continue
+		value=${line#*=}
+		case "$key" in
+		''|*[!A-Za-z0-9_]*) continue ;;
+		TINGYU_*) ;;
+		*) continue ;;
+		esac
+		case "$value" in
+		\"*\") value=${value#\"}; value=${value%\"} ;;
+		\'*\') value=${value#\'}; value=${value%\'} ;;
+		esac
+		set -- "$@" "$key=$value"
+		if [ "$key" = "TINGYU_DATA_DIR" ]; then
+			data_dir=$value
+		fi
+	done < "$ENV_FILE"
+
+	if [ -n "$data_dir" ]; then
+		parent=$(dirname "$data_dir")
+		if [ ! -d "$parent" ]; then
+			logger -t tingyu-server "提示：数据目录父路径 $parent 不存在，外接盘可能尚未挂载（procd 将自动重启等待）"
+		elif [ ! -w "$parent" ]; then
+			logger -t tingyu-server "警告：数据目录父路径 $parent 不可写"
+		elif [ "$parent" = "/" ] || [ "$parent" = "/tmp" ] || [ "$parent" = "/overlay" ] || [ "$parent" = "/root" ]; then
+			logger -t tingyu-server "警告：数据目录 $data_dir 位于易失或小容量分区，建议放到外接盘"
+		fi
+	fi
+
+	if [ "$#" -gt 0 ]; then
+		procd_set_param env "$@"
+	fi
+	procd_set_param command "$PROG"
 	# respawn threshold timeout retry：配合外接盘挂载较慢或 Tailscale 晚于服务启动的情况。
 	procd_set_param respawn 3600 5 5
+	# 给优雅停机（取消流 + 3s HTTP 排空 + 4s 后台任务/DB 收尾）留足时间，
+	# 避免 procd 默认 5 秒即发 SIGKILL。
+	procd_set_param term_timeout 15
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	# env 文件变化时 procd 可感知（reload 需要手动 /etc/init.d/tingyu-server restart）。

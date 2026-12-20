@@ -88,6 +88,10 @@ func buildDSN(path string, opts OpenOptions) string {
 		q.Set("mode", "ro")
 	} else if path != ":memory:" {
 		q.Set("_journal_mode", "WAL")
+		// Less fsync wear on router flash while keeping WAL bounded; the
+		// journal_size_limit checkpoints/truncates the WAL at 64 MB.
+		q.Set("_synchronous", "NORMAL")
+		q.Add("_pragma", "journal_size_limit = 67108864")
 	}
 	if path == ":memory:" {
 		return ":memory:?" + q.Encode()

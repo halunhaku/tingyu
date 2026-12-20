@@ -108,9 +108,24 @@ func resolveFileSecretKey(path string, opts FileSecretStoreOptions) ([]byte, err
 	return loadOrCreateKeyFile(keyPath)
 }
 
+// tightenPrivateFile closes group/other permissions on a sensitive file
+// (credentials.key / credentials.enc) when it was created too permissively.
+// The chmod is best effort: a filesystem that refuses it should not make the
+// existing credentials unusable.
+func tightenPrivateFile(path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(path, 0o600)
+	}
+}
+
 func loadOrCreateKeyFile(keyPath string) ([]byte, error) {
 	key, err := os.ReadFile(keyPath)
 	if err == nil {
+		tightenPrivateFile(keyPath)
 		if len(key) != fileSecretKeySize {
 			return nil, fmt.Errorf("file secret store: key file %s has %d bytes, want %d", keyPath, len(key), fileSecretKeySize)
 		}

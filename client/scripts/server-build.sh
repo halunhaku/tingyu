@@ -62,7 +62,7 @@ fi
 version="${TINGYU_VERSION:-}"
 if [ -z "$version" ]; then
 	if command -v git >/dev/null 2>&1 && git -C .. rev-parse --git-dir >/dev/null 2>&1; then
-		version="$(git -C .. describe --tags --always --dirty 2>/dev/null || true)"
+		version="$(git -C .. describe --tags --match 'server-v*' --always --dirty 2>/dev/null || true)"
 	fi
 fi
 if [ -z "$version" ]; then

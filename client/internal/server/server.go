@@ -38,6 +38,7 @@ type Server struct {
 	browser      *metadata.LyricBrowser
 	metadataHTTP *metadata.HTTP
 	mediaHTTP    *http.Client
+	managerHTTP  *http.Client
 	aiHTTP       *http.Client
 	jobs         *jobManager
 	mux          *http.ServeMux
@@ -46,10 +47,12 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	sourceMu   sync.Mutex
-	settingsMu sync.Mutex
-	qrMu       sync.Mutex
-	qrSessions map[string]*quarkQRSession
+	sourceMu      sync.Mutex
+	sourceLocksMu sync.Mutex
+	sourceLocks   map[string]*sync.Mutex
+	settingsMu    sync.Mutex
+	qrMu          sync.Mutex
+	qrSessions    map[string]*quarkQRSession
 
 	closeOnce sync.Once
 	closeErr  error
@@ -66,8 +69,12 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("server: data dir is empty")
 	}
 	dataDir := filepath.Clean(cfg.DataDir)
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("server: create data dir: %w", err)
+	}
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		// Best effort: keep going on filesystems that reject chmod, the
+		// directory was created/kept private where the OS allows it.
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -108,7 +115,7 @@ func New(cfg Config) (*Server, error) {
 
 	coversDir := library.CoversDir(dataDir)
 	if !cfg.ReadOnly {
-		if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		if err := os.MkdirAll(coversDir, 0o700); err != nil {
 			_ = lib.Close()
 			cancel()
 			return nil, fmt.Errorf("server: create covers dir: %w", err)
@@ -167,8 +174,9 @@ func New(cfg Config) (*Server, error) {
 		},
 	}
 
+	managerHTTP := sources.NewHTTPClient(60 * time.Second)
 	manager, err := sources.NewManager(lib, creds, sources.ManagerOptions{
-		HTTP: sources.NewHTTPClient(60 * time.Second),
+		HTTP: managerHTTP,
 		Logf: logf,
 	})
 	if err != nil {
@@ -195,14 +203,17 @@ func New(cfg Config) (*Server, error) {
 		fetcher:      fetcher,
 		browser:      browser,
 		metadataHTTP: metadataHTTP,
-		mediaHTTP:    sources.NewHTTPClient(0),
+		mediaHTTP:    newMediaHTTPClient(),
+		managerHTTP:  managerHTTP,
 		aiHTTP:       sources.NewHTTPClient(0),
 		jobs:         newJobManager(baseCtx),
 		mux:          http.NewServeMux(),
 		ctx:          baseCtx,
 		cancel:       cancel,
 		qrSessions:   map[string]*quarkQRSession{},
+		sourceLocks:  map[string]*sync.Mutex{},
 	}
+	syncer.Shutdown = baseCtx
 
 	if settings := s.loadAISettings(); settings.Ready() && metadata.ValidateAISettings(settings) == nil {
 		enricher.SetAI(metadata.NewAIClient(settings, s.aiHTTP))
@@ -242,16 +253,76 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // Library exposes the opened library (used by cmd for logging and tests).
 func (s *Server) Library() *library.Library { return s.lib }
 
-// Close cancels background jobs, closes the library and releases resources.
+// Context returns the server lifecycle context. HTTP servers bind BaseContext
+// to it so a shutdown signal cancels every in-flight request/stream.
+func (s *Server) Context() context.Context { return s.ctx }
+
+// Cancel cancels the server lifecycle context without closing the library yet.
+// The command calls it before http.Server.Shutdown so long-lived streams and
+// blocking handlers observe cancellation immediately.
+func (s *Server) Cancel() { s.cancel() }
+
+func newMediaHTTPClient() *http.Client {
+	client := sources.NewHTTPClient(0) // Timeout 0: long audio streams must not be cut off.
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		cloned := transport.Clone()
+		cloned.ResponseHeaderTimeout = 30 * time.Second
+		client.Transport = cloned
+	}
+	return client
+}
+
+// Close cancels background jobs, waits for their bounded cleanup, closes idle
+// HTTP connections and finally closes the library. The whole sequence is
+// budgeted under 4 seconds so procd's term_timeout is never exhausted.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()
-		s.jobs.shutdown(10 * time.Second)
+		done := make(chan struct{})
+		go func() {
+			s.jobs.shutdown(3500 * time.Millisecond)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3800 * time.Millisecond):
+		}
+		s.closeHTTPIdle()
 		if s.lib != nil {
 			s.closeErr = s.lib.Close()
 		}
 	})
 	return s.closeErr
+}
+
+func (s *Server) closeHTTPIdle() {
+	closeClient := func(client *http.Client) {
+		if client != nil {
+			if transport, ok := client.Transport.(interface{ CloseIdleConnections() }); ok {
+				transport.CloseIdleConnections()
+			}
+		}
+	}
+	if s.metadataHTTP != nil {
+		closeClient(s.metadataHTTP.Client)
+	}
+	closeClient(s.mediaHTTP)
+	closeClient(s.aiHTTP)
+	closeClient(s.managerHTTP)
+}
+
+func (s *Server) sourceScanLock(sourceID string) *sync.Mutex {
+	s.sourceLocksMu.Lock()
+	defer s.sourceLocksMu.Unlock()
+	if s.sourceLocks == nil {
+		s.sourceLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := s.sourceLocks[sourceID]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.sourceLocks[sourceID] = lock
+	}
+	return lock
 }
 
 // registerRoutes registers every /api/v1 endpoint with a method dispatcher so
@@ -261,7 +332,7 @@ func (s *Server) registerRoutes() {
 		dispatcher := methodHandler(methods)
 		return dispatcher.ServeHTTP
 	}
-	s.mux.HandleFunc("/api/v1/health", h(map[string]http.HandlerFunc{"GET": s.handleHealth}))
+	s.mux.HandleFunc("/api/v1/health", h(map[string]http.HandlerFunc{"GET": s.handleHealth, "HEAD": s.handleHealth}))
 	s.mux.HandleFunc("/api/v1/info", h(map[string]http.HandlerFunc{"GET": s.handleInfo}))
 
 	s.mux.HandleFunc("/api/v1/tracks", h(map[string]http.HandlerFunc{"GET": s.handleListTracks}))

@@ -341,10 +341,14 @@ func (c *QuarkClient) GetDownloadURL(ctx context.Context, fid string, session *Q
 	}
 	c.mu.Lock()
 	cached, hit := c.download[fid]
-	c.mu.Unlock()
-	if hit && cached.expires.After(c.clock()) {
-		return cached.url, nil
+	if hit {
+		if cached.expires.After(c.clock()) {
+			c.mu.Unlock()
+			return cached.url, nil
+		}
+		delete(c.download, fid)
 	}
+	c.mu.Unlock()
 
 	endpoints := []string{
 		c.endpoint(c.pcBase, "1/clouddrive/file/download?pr=ucpro&fr=pc"),

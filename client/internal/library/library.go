@@ -158,6 +158,10 @@ type Library struct {
 	path   string
 	writes bool
 
+	// writeMu serializes delete-vs-merge on the same library so the
+	// source-exists check in MergeScan cannot interleave with DeleteSource.
+	writeMu sync.Mutex
+
 	mu     sync.Mutex
 	rev    uint64
 	rowRev map[string]uint64

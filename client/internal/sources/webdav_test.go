@@ -164,10 +164,94 @@ func TestWebDAVOpenSendsBasicAuthAndTheServerSeesRange(t *testing.T) {
 }
 
 func TestWebDAVRejectsMalformedRootURL(t *testing.T) {
-	for _, root := range []string{"", "not a url", "ftp://example.com/dav", "https:///dav"} {
+	for _, root := range []string{
+		"", "not a url", "ftp://example.com/dav", "https:///dav",
+		"https://user:password@dav.example.com/dav/",
+		"https://dav.example.com/dav/?next=/x",
+		"https://dav.example.com/dav/#frag",
+	} {
 		if _, err := NewWebDAV("src", WebDAVOptions{RootURL: root}); err == nil {
 			t.Errorf("NewWebDAV(%q) accepted an invalid root", root)
 		}
+	}
+}
+
+func TestWebDAVRootURLRejectsAbsoluteRootPath(t *testing.T) {
+	base := "https://dav.example.com/dav/"
+	if got := WebDAVRootURL(base, "https://evil.example.com/steal/"); got != base {
+		t.Fatalf("absolute root_path overrode base: got %q", got)
+	}
+	if got := WebDAVRootURL(base, "//evil.example.com/steal/"); got != base {
+		t.Fatalf("scheme-relative root_path overrode base: got %q", got)
+	}
+	if got := WebDAVRootURL(base, "music/2024"); got != "https://dav.example.com/dav/music/2024/" {
+		t.Fatalf("relative root_path = %q", got)
+	}
+}
+
+func TestWebDAVOpenRejectsCrossOriginTrack(t *testing.T) {
+	_, httpServer := newWebDAVMock(t, 1)
+	adapter := newTestWebDAV(t, httpServer, "src-webdav")
+	parsed, err := url.Parse(httpServer.URL + "/dav/a.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemeChanged := *parsed
+	schemeChanged.Scheme = "https"
+	portChanged := *parsed
+	portChanged.Host = parsed.Hostname() + ":1"
+	for _, target := range []string{
+		"https://evil.example.com/dav/a.wav",
+		schemeChanged.String(),
+		parsed.String() + "?token=leak",
+		parsed.String() + "#frag",
+		portChanged.String(),
+	} {
+		if _, err := adapter.Open(context.Background(), target); err == nil {
+			t.Errorf("Open(%q) accepted a different origin/query/fragment", target)
+		}
+	}
+}
+
+func TestWebDAVScanSkipsCrossOriginHref(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Authorization") == "" {
+			t.Error("missing basic auth on same-origin PROPFIND")
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+  <d:response><d:href>https://evil.example.com/dav/steal.wav</d:href><d:propstat><d:prop><d:getcontentlength>10</d:getcontentlength></d:prop></d:propstat></d:response>
+  <d:response><d:href>/dav/good.wav</d:href><d:propstat><d:prop><d:getcontentlength>10</d:getcontentlength></d:prop></d:propstat></d:response>
+</d:multistatus>`))
+	}))
+	defer server.Close()
+	adapter, err := NewWebDAV("src", WebDAVOptions{
+		RootURL:  server.URL + "/dav/",
+		Username: "user",
+		Password: "app-password",
+		HTTP:     server.Client(),
+		Retry:    NoRetry,
+		Throttle: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := adapter.Scan(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(result.Tracks) != 1 || result.Tracks[0].FilePathOrURL != server.URL+"/dav/good.wav" {
+		t.Fatalf("tracks = %+v", result.Tracks)
+	}
+	if result.Skipped != 1 || result.Authoritative() {
+		t.Fatalf("cross-origin href should be skipped and non-authoritative: skipped=%d authoritative=%v", result.Skipped, result.Authoritative())
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1 (must not fetch the evil host)", requests)
 	}
 }
 
@@ -181,9 +265,14 @@ func TestNormalizePathAndHrefResolution(t *testing.T) {
 	root := mustURL(t, "https://dav.example.com/dav/")
 	current := mustURL(t, "https://dav.example.com/dav/album/")
 
-	absolute, ok := resolveHref(root, current, "https://other.example.com/x.wav")
-	if !ok || absolute.Host != "other.example.com" {
-		t.Fatalf("absolute href = %v %v", absolute, ok)
+	if cross, ok := resolveHref(root, current, "https://other.example.com/x.wav"); ok || cross != nil {
+		t.Fatalf("cross-origin absolute href accepted: %v %v", cross, ok)
+	}
+	if same, ok := resolveHref(root, current, "https://dav.example.com/x.wav"); !ok || same.Host != "dav.example.com" {
+		t.Fatalf("same-origin absolute href = %v %v", same, ok)
+	}
+	if protocolRelative, ok := resolveHref(root, current, "//other.example.com/x.wav"); ok || protocolRelative != nil {
+		t.Fatalf("cross-origin protocol-relative href accepted: %v %v", protocolRelative, ok)
 	}
 	siteAbsolute, ok := resolveHref(root, current, "/dav/b.wav")
 	if !ok || siteAbsolute.String() != "https://dav.example.com/dav/b.wav" {

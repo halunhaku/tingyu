@@ -40,6 +40,8 @@ func (l *Library) DeleteSource(ctx context.Context, sourceID string) (SourceDele
 	if strings.TrimSpace(sourceID) == "" {
 		return SourceDeletion{}, errors.New("library: delete source needs an id")
 	}
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
 	rows, err := l.db.Query(ctx,
 		`SELECT name FROM music_sources WHERE id = ?`, sourceID)
 	if err != nil {

@@ -67,6 +67,7 @@ func (s *Server) handleScanSource(w http.ResponseWriter, r *http.Request) {
 		reqErr.write(w, r)
 		return
 	}
+	s.jobs.setSource(rec, id)
 	snapshot := s.jobs.snapshot(rec)
 	writeJSON(w, r, http.StatusAccepted, map[string]any{"job": snapshot})
 	s.jobs.spawn(func() {
@@ -152,10 +153,42 @@ func (s *Server) runScanJob(rec *jobRecord, fixedSources []library.Source) {
 }
 
 func (s *Server) scanOneSource(rec *jobRecord, source library.Source) (sourceScanResultJSON, error) {
+	// Per-source mutex: a delete waits for an in-flight scan/merge to finish
+	// before removing the source row, and a queued scan that was cancelled by
+	// the delete observes ctx.Err and exits before touching the library.
+	lock := s.sourceScanLock(source.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if rec.ctx.Err() != nil {
+		return sourceScanResultJSON{
+			SourceID: source.ID, SourceName: source.Name, Status: "已取消", Cancelled: true,
+		}, nil
+	}
 	if source.Kind == sources.KindLocal {
 		return s.scanLocalSource(rec, source)
 	}
 	return s.scanRemoteSource(rec, source)
+}
+
+// scanMergeContext bounds the scan write phase. Normally it gets the full 30s
+// detached from user cancellation (so a cancelled scan still persists what it
+// found); during server shutdown it is cancelled after a 3s grace period so the
+// merge ends before lib.Close().
+func (s *Server) scanMergeContext(jobCtx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(jobCtx), 30*time.Second)
+	stop := context.AfterFunc(s.ctx, func() {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (s *Server) scanLocalSource(rec *jobRecord, source library.Source) (sourceScanResultJSON, error) {
@@ -182,7 +215,7 @@ func (s *Server) scanLocalSource(rec *jobRecord, source library.Source) (sourceS
 	if scanned.Truncated {
 		reason = fmt.Sprintf("达到 %d 首上限", scan.MaxFiles)
 	}
-	mergeCtx, cancel := context.WithTimeout(context.WithoutCancel(rec.ctx), 30*time.Second)
+	mergeCtx, cancel := s.scanMergeContext(rec.ctx)
 	defer cancel()
 	authoritative := scanned.Authoritative() && rec.ctx.Err() == nil
 	merge, err := s.lib.MergeScan(mergeCtx, source.ID, scanned.Tracks, authoritative)

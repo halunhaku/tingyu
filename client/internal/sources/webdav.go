@@ -82,6 +82,9 @@ func NewWebDAV(sourceID string, options WebDAVOptions) (*WebDAV, error) {
 	if err != nil || root.Host == "" || (root.Scheme != "http" && root.Scheme != "https") {
 		return nil, newError(KindOther, "WebDAV 地址无效：需要 http(s):// 开头的完整地址")
 	}
+	if root.User != nil || root.RawQuery != "" || root.Fragment != "" {
+		return nil, newError(KindOther, "WebDAV 地址不能包含凭据、查询参数或片段")
+	}
 	if options.MaxDepth <= 0 {
 		options.MaxDepth = WebDAVMaxDepth
 	}
@@ -204,9 +207,10 @@ func (w *WebDAV) Scan(ctx context.Context, progress Progress) (ScanResult, error
 				break
 			}
 			itemURL, ok := resolveHref(w.root, job.url, item.Href)
-			if !ok {
-				// An href we cannot place could belong anywhere; counting it
-				// keeps the snapshot from being treated as complete.
+			if !ok || !sameOrigin(w.root, itemURL) {
+				// An href we cannot place — or one pointing at another host —
+				// could belong anywhere; counting it keeps the snapshot from
+				// being treated as complete and never sends credentials there.
 				result.Skipped++
 				continue
 			}
@@ -294,6 +298,9 @@ func (w *WebDAV) Open(ctx context.Context, filePathOrURL string) (Playable, erro
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return Playable{}, newError(KindOther, "曲目的 WebDAV 地址不是 http(s)")
 	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !sameOrigin(w.root, parsed) {
+		return Playable{}, newError(KindOther, "曲目的 WebDAV 地址与来源不同源")
+	}
 	return Playable{
 		URI:     path,
 		Headers: map[string]string{"Authorization": w.authorization()},
@@ -361,28 +368,72 @@ func (w *WebDAV) authorization() string {
 // resolveHref turns an href into an absolute URL: absolute forms are parsed,
 // site-absolute forms get the root's scheme and host, and relative forms
 // resolve against the directory (with a trailing slash ensured, so a root URL
-// written without one still resolves its children correctly).
+// written without one still resolves its children correctly). Any absolute or
+// scheme-relative href that leaves the configured origin is rejected.
 func resolveHref(root, current *url.URL, href string) (*url.URL, bool) {
 	clean := strings.TrimSpace(href)
 	if clean == "" {
 		return nil, false
 	}
+	if strings.HasPrefix(clean, "//") {
+		parsed, err := url.Parse(clean)
+		if err != nil || !sameOrigin(root, parsed) {
+			return nil, false
+		}
+		return parsed, true
+	}
 	if parsed, err := url.Parse(clean); err == nil && parsed.Scheme != "" {
+		if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || !sameOrigin(root, parsed) {
+			return nil, false
+		}
 		return parsed, true
 	}
 	if strings.HasPrefix(clean, "/") {
 		parsed, err := url.Parse(root.Scheme + "://" + root.Host + clean)
-		return parsed, err == nil
+		if err != nil || !sameOrigin(root, parsed) {
+			return nil, false
+		}
+		return parsed, true
 	}
 	base := *current
 	if !strings.HasSuffix(base.Path, "/") {
 		base.Path += "/"
 	}
 	resolved, err := base.Parse(clean)
-	if err != nil {
+	if err != nil || !sameOrigin(root, resolved) {
 		return nil, false
 	}
 	return resolved, true
+}
+
+// normalizedOrigin renders scheme + host + effective port for strict same-origin
+// comparisons (default ports are made explicit, host names case-insensitive).
+func normalizedOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host + ":" + port
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return normalizedOrigin(a) == normalizedOrigin(b)
 }
 
 // directoryURL makes a directory URL end with "/" so relative children resolve

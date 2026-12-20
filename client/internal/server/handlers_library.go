@@ -113,37 +113,65 @@ func (s *Server) handleTrackDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, trackJSONOf(track, true))
 }
 
-// coverTrackID derives the lexicographically smallest track id in an album or
-// artist group whose cover_art_path matches the group's chosen cover.
-func (s *Server) coverTrackID(ctx context.Context, query library.TrackQuery, cover string) *string {
-	if strings.TrimSpace(cover) == "" {
-		return nil
-	}
-	query.Limit = 0
-	query.Offset = 0
-	tracks, err := s.lib.TracksPage(ctx, query)
+// coverTrackIndexes resolves the cover track for album and artist cards with
+// one query over the distinct cover names instead of one full track query per
+// card (the old N+1).
+func (s *Server) coverTrackIndexes(ctx context.Context, albumCovers, artistCovers []string) (map[string]string, map[string]string) {
+	all := make([]string, 0, len(albumCovers)+len(artistCovers))
+	all = append(all, albumCovers...)
+	all = append(all, artistCovers...)
+	refs, err := s.lib.TracksWithCovers(ctx, all)
 	if err != nil {
-		return nil
+		return map[string]string{}, map[string]string{}
 	}
-	var best string
-	for _, track := range tracks {
-		if track.CoverArtPath != cover {
-			continue
+	albumIndex := map[string]string{}
+	artistIndex := map[string]string{}
+	display := func(v, placeholder string) string {
+		if strings.TrimSpace(v) == "" {
+			return placeholder
 		}
-		if best == "" || track.ID < best {
-			best = track.ID
+		return v
+	}
+	for _, ref := range refs {
+		artist := display(ref.Artist, library.UnknownArtist)
+		album := display(ref.Album, library.UnknownAlbum)
+		albumKey := artist + "\x00" + album + "\x00" + ref.Cover
+		if current, ok := albumIndex[albumKey]; !ok || ref.ID < current {
+			albumIndex[albumKey] = ref.ID
+		}
+		artistKey := artist + "\x00" + ref.Cover
+		if current, ok := artistIndex[artistKey]; !ok || ref.ID < current {
+			artistIndex[artistKey] = ref.ID
 		}
 	}
-	if best == "" {
-		return nil
-	}
-	return &best
+	return albumIndex, artistIndex
+}
+
+func albumCoverKey(artist, album, cover string) string {
+	return artist + "\x00" + album + "\x00" + cover
+}
+
+func artistCoverKey(artist, cover string) string {
+	return artist + "\x00" + cover
 }
 
 func (s *Server) albumsJSON(ctx context.Context, albums []library.AlbumSummary) []albumJSON {
+	covers := make([]string, 0, len(albums))
+	for _, album := range albums {
+		if album.Cover != "" {
+			covers = append(covers, album.Cover)
+		}
+	}
+	albumIndex, _ := s.coverTrackIndexes(ctx, covers, nil)
 	out := make([]albumJSON, 0, len(albums))
 	for _, album := range albums {
-		id := s.coverTrackID(ctx, library.TrackQuery{Artist: album.Artist, Album: album.Name}, album.Cover)
+		var id *string
+		if album.Cover != "" {
+			if trackID, ok := albumIndex[albumCoverKey(album.Artist, album.Name, album.Cover)]; ok {
+				value := trackID
+				id = &value
+			}
+		}
 		out = append(out, albumJSON{
 			Name:         album.Name,
 			Artist:       album.Artist,
@@ -158,9 +186,22 @@ func (s *Server) albumsJSON(ctx context.Context, albums []library.AlbumSummary) 
 }
 
 func (s *Server) artistsJSON(ctx context.Context, artists []library.ArtistSummary) []artistJSON {
+	covers := make([]string, 0, len(artists))
+	for _, artist := range artists {
+		if artist.Cover != "" {
+			covers = append(covers, artist.Cover)
+		}
+	}
+	_, artistIndex := s.coverTrackIndexes(ctx, nil, covers)
 	out := make([]artistJSON, 0, len(artists))
 	for _, artist := range artists {
-		id := s.coverTrackID(ctx, library.TrackQuery{Artist: artist.Name}, artist.Cover)
+		var id *string
+		if artist.Cover != "" {
+			if trackID, ok := artistIndex[artistCoverKey(artist.Name, artist.Cover)]; ok {
+				value := trackID
+				id = &value
+			}
+		}
 		out = append(out, artistJSON{
 			Name:         artist.Name,
 			TrackCount:   artist.TrackCount,

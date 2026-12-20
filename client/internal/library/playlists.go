@@ -225,6 +225,41 @@ func (l *Library) MovePlaylistItem(ctx context.Context, playlistID string, from,
 	return l.run(ctx, rewriteItems(playlistID, reordered), "move playlist item")
 }
 
+// ReorderPlaylist rewrites a playlist's saved order in one transaction.
+// order must be a permutation (multiset equal) of the current track ids.
+func (l *Library) ReorderPlaylist(ctx context.Context, playlistID string, order []string) error {
+	if !l.writes {
+		return errors.New("library: connection is read-only")
+	}
+	items, err := l.playlistItems(ctx, playlistID)
+	if err != nil {
+		return err
+	}
+	if len(items) != len(order) {
+		return fmt.Errorf("library: playlist %s has %d rows, reorder listed %d", playlistID, len(items), len(order))
+	}
+	counts := make(map[string]int, len(items))
+	for _, it := range items {
+		counts[it.trackID]++
+	}
+	for _, id := range order {
+		counts[id]--
+		if counts[id] < 0 {
+			return fmt.Errorf("library: reorder playlist %s is not a permutation", playlistID)
+		}
+	}
+	for _, count := range counts {
+		if count != 0 {
+			return fmt.Errorf("library: reorder playlist %s is not a permutation", playlistID)
+		}
+	}
+	reordered := make([]item, len(order))
+	for i, id := range order {
+		reordered[i] = item{trackID: id, position: i}
+	}
+	return l.run(ctx, rewriteItems(playlistID, reordered), "reorder playlist")
+}
+
 // item is one playlist_items row: the track and the position it had.
 type item struct {
 	trackID  string

@@ -501,7 +501,6 @@ func (s *Server) runAIBatchJob(rec *jobRecord, tagsOnly bool, limit int, setting
 				done++
 				continue
 			}
-			result.Recognized++
 			current, found, readErr := s.lib.Track(ctx, track.ID)
 			if readErr != nil || !found {
 				result.Failed++
@@ -513,6 +512,7 @@ func (s *Server) runAIBatchJob(rec *jobRecord, tagsOnly bool, limit int, setting
 				done++
 				continue
 			}
+			result.Recognized++
 			outcome := s.enrichSvc.EnrichRecognized(ctx, current, hit)
 			if outcome.Err != nil {
 				if ctx.Err() != nil {

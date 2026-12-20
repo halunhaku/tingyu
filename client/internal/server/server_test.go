@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1469,4 +1470,207 @@ func TestPatchTrackMetadata(t *testing.T) {
 	expectError(t, resp, data, http.StatusBadRequest, errValidation)
 	resp, data = doRequest(t, env, http.MethodPatch, "/api/v1/tracks/"+url.PathEscape("missing::/nope"), env.token, `{"artist":"x"}`)
 	expectError(t, resp, data, http.StatusNotFound, errTrackNotFound)
+}
+
+func TestWebDAVSourceInputValidation(t *testing.T) {
+	env := newTestEnv(t)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"userinfo", `{"name":"dav","url":"https://user:password@dav.example.com/dav/","username":"user","password":"pw"}`},
+		{"query", `{"name":"dav","url":"https://dav.example.com/dav/?next=/x","username":"user","password":"pw"}`},
+		{"fragment", `{"name":"dav","url":"https://dav.example.com/dav/#frag","username":"user","password":"pw"}`},
+		{"absolute_root_path", `{"name":"dav","url":"https://dav.example.com/dav/","username":"user","password":"pw","root_path":"https://evil.example.com/steal/"}`},
+		{"scheme_relative_root_path", `{"name":"dav","url":"https://dav.example.com/dav/","username":"user","password":"pw","root_path":"//evil.example.com/steal/"}`},
+	}
+	for _, tc := range cases {
+		resp, data := doRequest(t, env, http.MethodPost, "/api/v1/sources/webdav", env.token, tc.body)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status=%d body=%s, want 400", tc.name, resp.StatusCode, data)
+			continue
+		}
+		expectError(t, resp, data, http.StatusBadRequest, errValidation)
+	}
+}
+
+func TestLocalSourcePathPolicy(t *testing.T) {
+	env := newTestEnv(t)
+	// Without TINGYU_MUSIC_DIRS system directories are refused.
+	resp, data := doRequest(t, env, http.MethodPost, "/api/v1/sources/local", env.token, `{"name":"etc","path":"/etc"}`)
+	expectError(t, resp, data, http.StatusBadRequest, errValidation)
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/sources/local", env.token, `{"name":"root","path":"/"}`)
+	expectError(t, resp, data, http.StatusBadRequest, errValidation)
+
+	// With TINGYU_MUSIC_DIRS only that directory (or a child) is allowed.
+	allowed := t.TempDir()
+	child := filepath.Join(allowed, "music")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	env.srv.cfg.MusicDirs = []string{allowed}
+	if err := env.srv.validateLocalSourcePath(child); err != nil {
+		t.Fatalf("child of allowed dir rejected: %v", err)
+	}
+	if err := env.srv.validateLocalSourcePath(outside); err == nil {
+		t.Fatal("outside dir accepted under TINGYU_MUSIC_DIRS")
+	}
+	// A symlink inside the allowed dir pointing outside must also be rejected.
+	escape := filepath.Join(allowed, "escape")
+	if err := os.Symlink(outside, escape); err == nil {
+		if err := env.srv.validateLocalSourcePath(escape); err == nil {
+			t.Fatal("symlink escaping TINGYU_MUSIC_DIRS accepted")
+		}
+	}
+	resp, data = doRequest(t, env, http.MethodPost, "/api/v1/sources/local", env.token, fmt.Sprintf(`{"name":"out","path":%q}`, outside))
+	expectError(t, resp, data, http.StatusBadRequest, errValidation)
+}
+
+func TestHealthHeadAndWebSecurityHeaders(t *testing.T) {
+	env := newTestEnv(t)
+	req, err := http.NewRequest(http.MethodHead, env.http.URL+"/api/v1/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := env.http.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD health status = %d, want 200", resp.StatusCode)
+	}
+
+	webResp, err := env.http.Client().Get(env.http.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = webResp.Body.Close()
+	if webResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d", webResp.StatusCode)
+	}
+	csp := webResp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "img-src 'self' http: https: data:") || !strings.Contains(csp, "media-src 'self'") {
+		t.Fatalf("unexpected CSP: %q", csp)
+	}
+	if webResp.Header.Get("Referrer-Policy") != "no-referrer" || webResp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("security headers = referrer %q frame %q", webResp.Header.Get("Referrer-Policy"), webResp.Header.Get("X-Frame-Options"))
+	}
+}
+
+func TestPatchTrackRejectsNonHTTPSCoverURL(t *testing.T) {
+	env := newTestEnv(t)
+	media := createTestMedia(t)
+	_, _ = scanTestLibrary(t, env, media)
+	track := tracksByTitle(t, env)[media.flacTitle]
+	path := "/api/v1/tracks/" + url.PathEscape(track.ID)
+	for _, body := range []string{
+		`{"cover_art_url":"javascript:alert(1)"}`,
+		`{"cover_art_url":"file:///etc/passwd"}`,
+		`{"cover_art_url":"//evil.example.com/x.png"}`,
+		`{"cover_art_url":"not a url"}`,
+	} {
+		resp, data := doRequest(t, env, http.MethodPatch, path, env.token, body)
+		expectError(t, resp, data, http.StatusBadRequest, errValidation)
+	}
+	resp, data := doRequest(t, env, http.MethodPatch, path, env.token, `{"cover_art_url":"https://example.com/cover.png"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid https cover status=%d body=%s", resp.StatusCode, data)
+	}
+}
+
+func TestGracefulShutdownCancelsActiveStreamQuickly(t *testing.T) {
+	env := newTestEnv(t)
+	upstreamStarted := make(chan struct{})
+	upstreamDone := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(upstreamStarted)
+		w.Header().Set("Content-Type", "audio/wav")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+		close(upstreamDone)
+	}))
+	defer upstream.Close()
+
+	ctx := context.Background()
+	lib := env.srv.Library()
+	sourceID := "src-shutdown-stream"
+	if err := lib.UpsertSource(ctx, library.Source{
+		ID: sourceID, Name: "remote", Kind: sources.KindWebDAV,
+		WebDAVURL: upstream.URL + "/dav/", WebDAVUsername: "user", SyncStatus: "ok",
+	}); err != nil {
+		t.Fatalf("UpsertSource: %v", err)
+	}
+	if err := env.srv.creds.SetWebDAVPassword(sourceID, "pw"); err != nil {
+		t.Fatalf("SetWebDAVPassword: %v", err)
+	}
+	trackURL := upstream.URL + "/dav/slow.wav"
+	if _, err := lib.MergeScan(ctx, sourceID, []library.ScannedTrack{{
+		FilePathOrURL: trackURL, Title: "Slow", Artist: "A", Album: "B", FileFormat: "wav",
+	}}, false); err != nil {
+		t.Fatalf("MergeScan: %v", err)
+	}
+	trackID := library.TrackID(sourceID, trackURL)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := &http.Server{
+		Handler:     env.srv.Handler(),
+		BaseContext: func(net.Listener) context.Context { return env.srv.Context() },
+	}
+	go func() { _ = httpServer.Serve(listener) }()
+
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		req, err := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+
+			"/api/v1/tracks/"+url.PathEscape(trackID)+"/stream?token="+testToken, nil)
+		if err != nil {
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
+	select {
+	case <-upstreamStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream stream request did not start")
+	}
+
+	started := time.Now()
+	env.srv.Cancel()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	cancel()
+	if shutdownErr != nil {
+		_ = httpServer.Close()
+		t.Fatalf("http Shutdown: %v", shutdownErr)
+	}
+	if err := env.srv.Close(); err != nil {
+		t.Fatalf("server Close: %v", err)
+	}
+	elapsed := time.Since(started)
+	if elapsed > 3*time.Second {
+		t.Fatalf("shutdown took %v, want <= 3s", elapsed)
+	}
+	select {
+	case <-upstreamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request was not cancelled by shutdown")
+	}
+	select {
+	case <-streamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client stream did not finish after shutdown")
+	}
 }

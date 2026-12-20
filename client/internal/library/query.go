@@ -273,6 +273,57 @@ func artistDisplayOf(name string) string {
 	return name
 }
 
+// CoverTrackRef is one minimal track reference used to resolve the cover
+// track of album/artist cards in a single query instead of one full track
+// query per card.
+type CoverTrackRef struct {
+	ID     string
+	Artist string
+	Album  string
+	Cover  string
+}
+
+// TracksWithCovers returns id/artist/album/cover for every track whose
+// cover_art_path is one of covers. Callers pick the lexicographically smallest
+// id per group in memory.
+func (l *Library) TracksWithCovers(ctx context.Context, covers []string) ([]CoverTrackRef, error) {
+	unique := make([]string, 0, len(covers))
+	seen := make(map[string]bool, len(covers))
+	for _, cover := range covers {
+		if cover == "" || seen[cover] {
+			continue
+		}
+		seen[cover] = true
+		unique = append(unique, cover)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(unique))
+	for _, cover := range unique {
+		args = append(args, cover)
+	}
+	rows, err := l.db.Query(ctx,
+		`SELECT id, artist, album, cover_art_path FROM tracks WHERE cover_art_path IN (`+placeholders(len(unique))+`)`,
+		args...)
+	if err != nil {
+		return nil, fmt.Errorf("library: read cover tracks: %w", err)
+	}
+	out := make([]CoverTrackRef, 0, len(rows.Values))
+	for _, value := range rows.Values {
+		if len(value) != 4 {
+			continue
+		}
+		out = append(out, CoverTrackRef{
+			ID:     stringValue(value[0]),
+			Artist: stringValue(value[1]),
+			Album:  stringValue(value[2]),
+			Cover:  stringValue(value[3]),
+		})
+	}
+	return out, nil
+}
+
 // AlbumQuery selects albums: one row per (artist, album) pair, aggregated in
 // SQL. The list pages page through it; a detail page asks for one artist.
 type AlbumQuery struct {

@@ -40,9 +40,14 @@ type jobJSON struct {
 	Error      *jobErrorJSON   `json:"error"`
 }
 
+// maxTerminalJobs bounds finished job records kept in memory for 7x24 runs;
+// active (queued/running) jobs are never evicted.
+const maxTerminalJobs = 200
+
 type jobRecord struct {
 	id         string
 	jobType    string
+	sourceID   string // scan jobs: the source being scanned, for delete/scan coordination
 	status     string
 	createdAt  time.Time
 	startedAt  time.Time
@@ -103,6 +108,54 @@ func (m *jobManager) create(jobType string, conflict *requestError) (*jobRecord,
 	}
 	m.jobs[rec.id] = rec
 	return rec, nil
+}
+
+func (m *jobManager) setSource(rec *jobRecord, sourceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec.sourceID = sourceID
+}
+
+// cancelSource cancels queued/running scan jobs bound to sourceID so deleting
+// a source cannot race with a scan that would write orphan tracks.
+func (m *jobManager) cancelSource(sourceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rec := range m.jobs {
+		if rec.sourceID != sourceID || rec.jobType != "scan" {
+			continue
+		}
+		switch rec.status {
+		case jobQueued:
+			rec.status = jobCancelled
+			rec.finishedAt = time.Now().UTC()
+			rec.cancel()
+		case jobRunning:
+			rec.cancel()
+		}
+	}
+}
+
+func (m *jobManager) pruneTerminalLocked() {
+	terminal := make([]*jobRecord, 0, len(m.jobs))
+	for _, rec := range m.jobs {
+		if rec.status == jobQueued || rec.status == jobRunning {
+			continue
+		}
+		terminal = append(terminal, rec)
+	}
+	if len(terminal) <= maxTerminalJobs {
+		return
+	}
+	sort.Slice(terminal, func(i, j int) bool {
+		if !terminal[i].finishedAt.Equal(terminal[j].finishedAt) {
+			return terminal[i].finishedAt.Before(terminal[j].finishedAt)
+		}
+		return terminal[i].createdAt.Before(terminal[j].createdAt)
+	})
+	for _, rec := range terminal[:len(terminal)-maxTerminalJobs] {
+		delete(m.jobs, rec.id)
+	}
 }
 
 func (m *jobManager) spawn(fn func()) {
@@ -195,6 +248,7 @@ func (m *jobManager) finish(rec *jobRecord, status string, result any, err *jobE
 	rec.err = err
 	rec.finishedAt = time.Now().UTC()
 	rec.cancel()
+	m.pruneTerminalLocked()
 }
 
 func (m *jobManager) cancel(id string) (jobJSON, *requestError) {
@@ -209,6 +263,7 @@ func (m *jobManager) cancel(id string) (jobJSON, *requestError) {
 		rec.status = jobCancelled
 		rec.finishedAt = time.Now().UTC()
 		rec.cancel()
+		m.pruneTerminalLocked()
 	case jobRunning:
 		rec.cancel()
 	default:

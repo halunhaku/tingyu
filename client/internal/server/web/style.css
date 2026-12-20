@@ -464,6 +464,10 @@ input[type="range"]:disabled { opacity: 0.5; cursor: default; }
 .track-actions .icon-btn { width: 28px; height: 28px; }
 .track-actions .icon-btn svg { width: 15px; height: 15px; }
 .track-actions .text-icon { font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }
+.track-actions .track-more-btn { display: none; }
+.track-more-menu { display: flex; flex-direction: column; gap: 8px; }
+.track-more-menu .btn { justify-content: flex-start; gap: 10px; }
+.track-more-menu .btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
 
 .pager {
   display: flex;
@@ -974,8 +978,8 @@ input[type="range"]:disabled { opacity: 0.5; cursor: default; }
     width: auto;
     background: transparent;
   }
-  .player { height: 92px; padding-bottom: 42px; }
-  :root { --player-h: 92px; }
+  .player { height: var(--player-h); padding-bottom: calc(42px + env(safe-area-inset-bottom, 0px)); }
+  :root { --player-h: calc(92px + env(safe-area-inset-bottom, 0px)); }
   .player-controls { order: 2; gap: 6px; }
   .player-progress { order: 1; flex: 1; }
   .player-progress input[type="range"] { flex: 1; }
@@ -991,6 +995,8 @@ input[type="range"]:disabled { opacity: 0.5; cursor: default; }
   .track-row { grid-template-columns: 28px minmax(0, 1fr) 42px auto; gap: 8px; padding: 9px 10px; }
   .track-tags { display: none; }
   .track-actions .icon-btn { width: 26px; height: 26px; }
+  .track-actions .track-secondary { display: none; }
+  .track-actions .track-more-btn { display: inline-grid; }
   .track-main { gap: 8px; }
   .track-cover { width: 30px; height: 30px; flex-basis: 30px; border-radius: 6px; }
   .sources-grid { grid-template-columns: 1fr; }

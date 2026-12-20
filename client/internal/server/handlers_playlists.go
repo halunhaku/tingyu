@@ -324,30 +324,10 @@ func (s *Server) handleReorderPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, errInvalidOrder, "track_ids 不是当前歌单曲目的一个排列")
 		return
 	}
-	cur := append([]string(nil), current...)
-	for i := range target {
-		if cur[i] == target[i] {
-			continue
-		}
-		found := -1
-		for j := i + 1; j < len(cur); j++ {
-			if cur[j] == target[i] {
-				found = j
-				break
-			}
-		}
-		if found < 0 {
-			writeError(w, r, http.StatusBadRequest, errInvalidOrder, "track_ids 不是当前歌单曲目的一个排列")
-			return
-		}
-		if err := lib.MovePlaylistItem(r.Context(), id, found, i); err != nil {
-			s.logger.Error("move playlist item", "error", err)
-			writeError(w, r, http.StatusInternalServerError, errInternal, "调整歌单顺序失败")
-			return
-		}
-		moved := cur[found]
-		copy(cur[i+1:found+1], cur[i:found])
-		cur[i] = moved
+	if err := lib.ReorderPlaylist(r.Context(), id, target); err != nil {
+		s.logger.Error("reorder playlist", "error", err)
+		writeError(w, r, http.StatusInternalServerError, errInternal, "调整歌单顺序失败")
+		return
 	}
 	playlist, found, err := lib.Playlist(r.Context(), id)
 	if err != nil || !found {

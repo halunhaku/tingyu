@@ -6,18 +6,18 @@ import (
 )
 
 // WebDAVRootURL resolves baseURL plus the optional WebDAV root path the same
-// way the Flutter client's parseRoot does: an absolute root path wins, any
-// other root path segments are appended to the base URL path, and the result
-// ends in a slash so relative hrefs resolve inside the root.
+// way the Flutter client's parseRoot does for relative paths: root path
+// segments are appended to the base URL path, and the result ends in a slash so
+// relative hrefs resolve inside the root. Absolute URLs are never accepted as a
+// root path (they would silently override the configured host).
 func WebDAVRootURL(baseURL, rootPath string) string {
+	rawBase := strings.TrimSpace(baseURL)
 	rawRoot := strings.TrimSpace(rootPath)
 	if rawRoot != "" {
-		lower := strings.ToLower(rawRoot)
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			return rawRoot
+		if parsed, err := url.Parse(rawRoot); err == nil && (parsed.Scheme != "" || parsed.Host != "") {
+			return rawBase
 		}
 	}
-	rawBase := strings.TrimSpace(baseURL)
 	if rawRoot == "" {
 		return rawBase
 	}

@@ -155,7 +155,23 @@ func (s *Server) serveLocalStream(w http.ResponseWriter, r *http.Request, track 
 		}
 	}
 	w.Header().Set("Content-Type", mediaContentType(track.FilePath, track.FileFormat))
-	http.ServeContent(w, r, filepath.Base(track.FilePath), info.ModTime(), file)
+	http.ServeContent(contextWriter{ctx: r.Context(), w: w}, r, filepath.Base(track.FilePath), info.ModTime(), file)
+}
+
+// contextWriter aborts ServeContent's copy loop as soon as the request context
+// is cancelled, so a shutdown does not wait for a slow local stream.
+type contextWriter struct {
+	ctx context.Context
+	w   http.ResponseWriter
+}
+
+func (c contextWriter) Header() http.Header        { return c.w.Header() }
+func (c contextWriter) WriteHeader(statusCode int) { c.w.WriteHeader(statusCode) }
+func (c contextWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.w.Write(p)
 }
 
 func (s *Server) serveRemoteStream(w http.ResponseWriter, r *http.Request, track library.Track) {
@@ -193,7 +209,10 @@ func (s *Server) serveRemoteStream(w http.ResponseWriter, r *http.Request, track
 			s.writeSourceError(w, r, fetchErr)
 			return
 		}
-		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && attempt == 0 && isQuark {
+		if isQuark && attempt == 0 && (resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusForbidden ||
+			resp.StatusCode == http.StatusNotFound ||
+			resp.StatusCode == http.StatusGone) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			resp = nil
@@ -233,7 +252,20 @@ func (s *Server) serveRemoteStream(w http.ResponseWriter, r *http.Request, track
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
 			buf := make([]byte, 32*1024)
-			_, _ = io.CopyBuffer(w, resp.Body, buf)
+			for {
+				if r.Context().Err() != nil {
+					return
+				}
+				n, readErr := resp.Body.Read(buf)
+				if n > 0 {
+					if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+						return
+					}
+				}
+				if readErr != nil {
+					return
+				}
+			}
 		}
 	case http.StatusUnauthorized, http.StatusForbidden:
 		writeError(w, r, http.StatusUnprocessableEntity, errSourceAuthFailed, "上游来源认证失败或登录已过期")

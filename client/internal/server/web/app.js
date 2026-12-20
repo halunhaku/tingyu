@@ -40,6 +40,7 @@
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     volume: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8 8 0 0 1 0 12"/></svg>',
     mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l4 6M21 9l-4 6"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -254,6 +255,10 @@
   function logout(message) {
     stopPolling();
     try { audio.pause(); } catch (err) { /* ignore */ }
+    try {
+      audio.removeAttribute('src');
+      audio.load();
+    } catch (err) { /* ignore */ }
     state.token = '';
     localStorage.removeItem(TOKEN_KEY);
     state.info = null;
@@ -1129,12 +1134,13 @@
         <div class="track-duration">${track.duration_ms ? fmtDuration(track.duration_ms) : '--:--'}</div>
         <div class="track-actions">
           <button class="icon-btn${track.is_favorite ? ' fav-on' : ''}" type="button" data-action="toggle-favorite" title="${track.is_favorite ? '取消收藏' : '收藏'}">${track.is_favorite ? ICON.heartFilled : ICON.heart}</button>
-          ${removable ? '' : `<button class="icon-btn" type="button" data-action="add-to-playlist" title="加入歌单">${ICON.plus}</button>`}
-          ${removable ? '' : `<button class="icon-btn" type="button" data-action="multi-enrich-track" title="多源匹配歌曲信息（免 AI）">${ICON.match}</button>`}
-          ${removable ? '' : `<button class="icon-btn" type="button" data-action="edit-track-meta" title="编辑歌曲信息">${ICON.edit}</button>`}
-          ${removable ? '' : `<button class="icon-btn" type="button" data-action="enrich-track" title="AI 补全">${ICON.spark}</button>`}
-          <button class="icon-btn" type="button" data-action="open-lyrics" title="歌词">${ICON.lyrics}</button>
-          ${removable ? `<button class="icon-btn" type="button" data-action="remove-playlist-track" data-position="${index}" title="移出歌单">${ICON.trash}</button>` : ''}
+          ${removable ? '' : `<button class="icon-btn track-secondary" type="button" data-action="add-to-playlist" title="加入歌单">${ICON.plus}</button>`}
+          ${removable ? '' : `<button class="icon-btn track-secondary" type="button" data-action="multi-enrich-track" title="多源匹配歌曲信息（免 AI）">${ICON.match}</button>`}
+          ${removable ? '' : `<button class="icon-btn track-secondary" type="button" data-action="edit-track-meta" title="编辑歌曲信息">${ICON.edit}</button>`}
+          ${removable ? '' : `<button class="icon-btn track-secondary" type="button" data-action="enrich-track" title="AI 补全">${ICON.spark}</button>`}
+          <button class="icon-btn track-secondary" type="button" data-action="open-lyrics" title="歌词">${ICON.lyrics}</button>
+          ${removable ? `<button class="icon-btn track-secondary" type="button" data-action="remove-playlist-track" data-position="${index}" title="移出歌单">${ICON.trash}</button>` : ''}
+          <button class="icon-btn track-more-btn" type="button" data-action="track-more" title="更多操作" aria-label="更多操作">${ICON.more}</button>
         </div>
       </div>`;
     }).join('');
@@ -1305,6 +1311,12 @@
     merge(state.albumDetail && state.albumDetail.tracks);
     merge(state.artistDetail && state.artistDetail.tracks);
     merge(state.playlistDetail && state.playlistDetail.tracks);
+    if (Array.isArray(state.queue)) {
+      for (let i = 0; i < state.queue.length; i += 1) {
+        const item = state.queue[i];
+        if (item && item.id === updated.id) state.queue[i] = { ...item, ...updated };
+      }
+    }
     trackCache.set(updated.id, updated);
     if (state.currentTrack && state.currentTrack.id === updated.id) {
       state.currentTrack = { ...state.currentTrack, ...updated };
@@ -2363,6 +2375,38 @@
 
   /* ---------------- Content actions ---------------- */
 
+  function openTrackMoreMenu(track, row, removable) {
+    if (!track || !row) return;
+    const items = [];
+    if (!removable) {
+      items.push(['add-to-playlist', '加入歌单', ICON.plus]);
+      items.push(['multi-enrich-track', '多源匹配歌曲信息（免 AI）', ICON.match]);
+      items.push(['edit-track-meta', '编辑歌曲信息', ICON.edit]);
+      items.push(['enrich-track', 'AI 补全', ICON.spark]);
+    }
+    items.push(['open-lyrics', '歌词', ICON.lyrics]);
+    if (removable) items.push(['remove-playlist-track', '移出歌单', ICON.trash]);
+    const body = `<div class="track-more-menu">${items.map(([action, label, icon]) =>
+      `<button class="btn" type="button" data-more-action="${action}">${icon}<span>${esc(label)}</span></button>`).join('')}</div>`;
+    const modal = openModal({ title: track.title || '更多操作', body });
+    modal.querySelectorAll('[data-more-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const action = btn.dataset.moreAction;
+        const fresh = trackById(track.id) || track;
+        closeModal();
+        if (action === 'add-to-playlist') await openAddToPlaylist(fresh);
+        else if (action === 'multi-enrich-track') await enrichTrackMulti(null, fresh);
+        else if (action === 'edit-track-meta') openEditTrackModal(fresh);
+        else if (action === 'enrich-track') await enrichTrack(null, fresh);
+        else if (action === 'open-lyrics') openLyricsDrawer(fresh);
+        else if (action === 'remove-playlist-track') {
+          const index = row.dataset.index || '';
+          await removePlaylistTrack({ dataset: { index, position: index } });
+        }
+      });
+    });
+  }
+
   async function handleContentClick(ev) {
     const target = ev.target;
     const actionEl = target.closest('[data-action]');
@@ -2371,6 +2415,15 @@
       if (action === 'play-track') {
         const row = actionEl.closest('.track-row');
         if (row) handlePlayRow(row);
+        return;
+      }
+      if (action === 'track-more') {
+        const row = actionEl.closest('.track-row');
+        if (row) {
+          const track = trackById(row.dataset.trackId);
+          const removable = !!row.closest('[data-list="playlist"]');
+          if (track) openTrackMoreMenu(track, row, removable);
+        }
         return;
       }
       if (action === 'toggle-favorite') {

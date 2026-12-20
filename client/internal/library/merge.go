@@ -80,6 +80,11 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 	if strings.TrimSpace(sourceID) == "" {
 		return MergeResult{}, fmt.Errorf("library: merge needs a source id")
 	}
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	if err := l.requireSourceExists(ctx, sourceID); err != nil {
+		return MergeResult{}, err
+	}
 	existing, err := l.sourceTracks(ctx, sourceID)
 	if err != nil {
 		return MergeResult{}, err
@@ -140,6 +145,20 @@ func (l *Library) MergeScan(ctx context.Context, sourceID string, scanned []Scan
 	}
 	l.bump(changedIDs...)
 	return result, nil
+}
+
+// requireSourceExists refuses a merge for a deleted/unknown source instead of
+// inserting orphan tracks. Callers hold writeMu so the check is atomic with
+// the merge transaction relative to DeleteSource.
+func (l *Library) requireSourceExists(ctx context.Context, sourceID string) error {
+	rows, err := l.db.Query(ctx, `SELECT 1 FROM music_sources WHERE id = ?`, sourceID)
+	if err != nil {
+		return fmt.Errorf("library: check source %s: %w", sourceID, err)
+	}
+	if len(rows.Values) == 0 {
+		return fmt.Errorf("library: source %s not found; refusing to merge orphan tracks", sourceID)
+	}
+	return nil
 }
 
 func (l *Library) sourceTracks(ctx context.Context, sourceID string) ([]existingTrack, error) {

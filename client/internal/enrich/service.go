@@ -97,14 +97,29 @@ type call struct {
 // request. An upstream failure never becomes an error the UI must show: it
 // lands in Result.Offline or Result.Err for the log only.
 func (s *Service) EnrichTrack(ctx context.Context, track library.Track) Result {
+	return s.enrichTrack(ctx, track, track)
+}
+
+// EnrichTrackWithSnapshot runs the no-AI match using track's (possibly
+// overridden) search names but writes back only if the row still matches the
+// expected database snapshot.
+func (s *Service) EnrichTrackWithSnapshot(ctx context.Context, track, expected library.Track) Result {
+	if expected.ID == "" || expected.ID != track.ID {
+		expected = track
+	}
+	return s.enrichTrack(ctx, track, expected)
+}
+
+func (s *Service) enrichTrack(ctx context.Context, track, expected library.Track) Result {
 	if s == nil || s.Library == nil || s.Enricher == nil {
 		return Result{TrackID: track.ID, Title: track.Title, Err: errors.New("enrich: service is not configured")}
 	}
+	key := inflightKey(track)
 	s.mu.Lock()
 	if s.inflight == nil {
 		s.inflight = map[string]*call{}
 	}
-	if running, ok := s.inflight[track.ID]; ok {
+	if running, ok := s.inflight[key]; ok {
 		s.mu.Unlock()
 		select {
 		case <-running.done:
@@ -114,13 +129,13 @@ func (s *Service) EnrichTrack(ctx context.Context, track library.Track) Result {
 		}
 	}
 	running := &call{done: make(chan struct{})}
-	s.inflight[track.ID] = running
+	s.inflight[key] = running
 	s.mu.Unlock()
 
-	result := s.enrich(ctx, track)
+	result := s.enrichConfirmed(ctx, track, nil, expected)
 
 	s.mu.Lock()
-	delete(s.inflight, track.ID)
+	delete(s.inflight, key)
 	s.stats.Attempted++
 	switch {
 	case result.Err != nil:
@@ -150,9 +165,11 @@ func (s *Service) EnrichTrack(ctx context.Context, track library.Track) Result {
 	return result
 }
 
-// enrich is one track's pipeline run, without the dedupe bookkeeping.
-func (s *Service) enrich(ctx context.Context, track library.Track) Result {
-	return s.enrichConfirmed(ctx, track, nil)
+// inflightKey keeps requests with different search names separate: a manual
+// title/artist/album override must not join (and receive the result of) the
+// ordinary task for the same track id.
+func inflightKey(track library.Track) string {
+	return track.ID + "\x00" + track.Title + "\x00" + track.Artist + "\x00" + track.Album
 }
 
 // EnrichRecognized searches using explicitly confirmed AI names, preserving them
@@ -221,8 +238,12 @@ func (s *Service) enrichConfirmed(ctx context.Context, track library.Track, conf
 	var changed bool
 	if guarded, ok := s.Library.(interface {
 		ApplyEnrichmentUnchanged(context.Context, library.Track, library.EnrichmentFields) (bool, error)
-	}); ok && confirmed != nil && len(expected) > 0 {
-		changed, err = guarded.ApplyEnrichmentUnchanged(ctx, expected[0], fields)
+	}); ok {
+		snapshot := track
+		if len(expected) > 0 {
+			snapshot = expected[0]
+		}
+		changed, err = guarded.ApplyEnrichmentUnchanged(ctx, snapshot, fields)
 	} else {
 		changed, err = s.Library.ApplyEnrichment(ctx, track.ID, fields)
 	}

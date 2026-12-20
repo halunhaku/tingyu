@@ -134,6 +134,10 @@ func (s *Server) handleAddLocalSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, errValidation, "path 必须指向已存在的目录")
 		return
 	}
+	if err := s.validateLocalSourcePath(clean); err != nil {
+		writeError(w, r, http.StatusBadRequest, errValidation, err.Error())
+		return
+	}
 	source, created, err := s.ensureLocalSource(r.Context(), clean, body.Name)
 	if err != nil {
 		s.logger.Error("save local source", "error", err)
@@ -170,6 +174,15 @@ func (s *Server) handleAddWebDAVSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, errValidation, "url 必须是有效的 http/https 地址")
 		return
 	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		writeError(w, r, http.StatusBadRequest, errValidation, "url 不能包含凭据、查询参数或片段")
+		return
+	}
+	rootPath := strings.TrimSpace(body.RootPath)
+	if err := validateWebDAVRootPath(rootPath); err != nil {
+		writeError(w, r, http.StatusBadRequest, errValidation, err.Error())
+		return
+	}
 	password := strings.TrimSpace(body.Password)
 	if password == "" {
 		writeError(w, r, http.StatusBadRequest, errValidation, "密码不能为空")
@@ -201,7 +214,7 @@ func (s *Server) handleAddWebDAVSource(w http.ResponseWriter, r *http.Request) {
 		isUpdate = true
 	}
 	adapter, err := sources.NewWebDAV(editingID, sources.WebDAVOptions{
-		RootURL:  sources.WebDAVRootURL(rootURL, body.RootPath),
+		RootURL:  sources.WebDAVRootURL(rootURL, rootPath),
 		Username: username,
 		Password: password,
 		Logf: func(format string, args ...any) {
@@ -228,7 +241,7 @@ func (s *Server) handleAddWebDAVSource(w http.ResponseWriter, r *http.Request) {
 		source.Kind = sources.KindWebDAV
 		source.WebDAVURL = rootURL
 		source.WebDAVUsername = username
-		source.WebDAVRootPath = strings.TrimSpace(body.RootPath)
+		source.WebDAVRootPath = rootPath
 		source.SyncStatus = "未同步"
 	} else {
 		id, idErr := s.nextSourceIDLocked(r.Context())
@@ -242,7 +255,7 @@ func (s *Server) handleAddWebDAVSource(w http.ResponseWriter, r *http.Request) {
 			Kind:           sources.KindWebDAV,
 			WebDAVURL:      rootURL,
 			WebDAVUsername: username,
-			WebDAVRootPath: strings.TrimSpace(body.RootPath),
+			WebDAVRootPath: rootPath,
 			SyncStatus:     "未同步",
 			TrackCount:     0,
 		}
@@ -312,6 +325,19 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, errSourceNotFound, "来源不存在")
 		return
 	}
+	// Cancel any scan of this source and wait for an in-flight scan/merge to
+	// release the per-source lock before deleting the source row.
+	s.jobs.cancelSource(id)
+	lock := s.sourceScanLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	if _, stillExists, lookupErr := s.lookupSource(r.Context(), id); lookupErr != nil {
+		writeError(w, r, http.StatusInternalServerError, errInternal, "读取来源失败")
+		return
+	} else if !stillExists {
+		writeError(w, r, http.StatusNotFound, errSourceNotFound, "来源不存在")
+		return
+	}
 	deletion, err := lib.DeleteSource(r.Context(), id)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
@@ -349,6 +375,74 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 		"playlist_items": deletion.PlaylistItems,
 		"covers_removed": coversRemoved,
 	})
+}
+
+func validateWebDAVRootPath(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("root_path 无效")
+	}
+	if parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("root_path 必须是相对路径，不能是绝对 URL 或包含查询/片段")
+	}
+	return nil
+}
+
+// validateLocalSourcePath enforces the local source allow-list: when
+// TINGYU_MUSIC_DIRS is configured a new source must resolve (after symlinks)
+// inside one of those directories; without it the obvious system directories
+// are refused.
+func (s *Server) validateLocalSourcePath(path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("无法解析目录路径：%v", err)
+	}
+	resolved = filepath.Clean(resolved)
+	var allowed []string
+	for _, raw := range s.cfg.MusicDirs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !filepath.IsAbs(raw) {
+			continue
+		}
+		if target, evalErr := filepath.EvalSymlinks(raw); evalErr == nil {
+			allowed = append(allowed, filepath.Clean(target))
+		} else {
+			allowed = append(allowed, filepath.Clean(raw))
+		}
+	}
+	if len(allowed) > 0 {
+		for _, root := range allowed {
+			if pathWithin(resolved, root) {
+				return nil
+			}
+		}
+		return fmt.Errorf("path 必须位于 TINGYU_MUSIC_DIRS 允许的目录或其子目录内")
+	}
+	blocked := []string{"/", "/etc", "/proc", "/sys", "/dev", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/run"}
+	for _, root := range blocked {
+		if root == "/" {
+			if resolved == "/" {
+				return fmt.Errorf("path 不能是系统目录：/")
+			}
+			continue
+		}
+		if resolved == root || strings.HasPrefix(resolved, root+string(filepath.Separator)) {
+			return fmt.Errorf("path 不能位于系统目录：%s", root)
+		}
+	}
+	return nil
+}
+
+func pathWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 // --- Quark QR login ---------------------------------------------------

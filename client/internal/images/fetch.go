@@ -30,6 +30,11 @@ const maxCoverBytes = 24 << 20
 // caches failures too).
 const failureTTL = 5 * time.Minute
 
+// maxHitEntries bounds the URL→cover-name cache for 7x24 runs; when full the
+// oldest arbitrary entries are dropped (they are only a fast path, the cover
+// file itself is content-addressed on disk).
+const maxHitEntries = 2048
+
 // FetchStats are the cover-cache counters the acceptance reports: requests,
 // how many bytes were downloaded, how many were already on disk (cache hits),
 // and how many failed.
@@ -89,7 +94,9 @@ func (f *Fetcher) Cover(ctx context.Context, url string) (string, []byte, error)
 		now = f.now
 	}
 	f.mu.Lock()
-	if at, failed := f.failed[url]; failed && now().Sub(at) < failureTTL {
+	nowTime := now()
+	f.cleanupExpiredLocked(nowTime)
+	if at, failed := f.failed[url]; failed && nowTime.Sub(at) < failureTTL {
 		f.mu.Unlock()
 		return "", nil, fmt.Errorf("%w: %s (recently failed)", ErrFetch, url)
 	}
@@ -124,15 +131,25 @@ func (f *Fetcher) Cover(ctx context.Context, url string) (string, []byte, error)
 
 	f.mu.Lock()
 	delete(f.inflight, url)
+	nowTime = now()
 	if err != nil {
+		f.cleanupExpiredLocked(nowTime)
 		if f.failed == nil {
 			f.failed = map[string]time.Time{}
 		}
-		f.failed[url] = now()
+		f.failed[url] = nowTime
 		f.stats.Failed++
 	} else if name != "" {
 		if f.hits == nil {
 			f.hits = map[string]string{}
+		}
+		if _, exists := f.hits[url]; !exists && len(f.hits) >= maxHitEntries {
+			for key := range f.hits {
+				delete(f.hits, key)
+				if len(f.hits) < maxHitEntries {
+					break
+				}
+			}
 		}
 		f.hits[url] = name
 	}
@@ -140,6 +157,14 @@ func (f *Fetcher) Cover(ctx context.Context, url string) (string, []byte, error)
 	call.name, call.data, call.err = name, data, err
 	close(call.done)
 	return name, data, err
+}
+
+func (f *Fetcher) cleanupExpiredLocked(now time.Time) {
+	for key, at := range f.failed {
+		if now.Sub(at) >= failureTTL {
+			delete(f.failed, key)
+		}
+	}
 }
 
 func (f *Fetcher) download(ctx context.Context, url string) (string, []byte, error) {

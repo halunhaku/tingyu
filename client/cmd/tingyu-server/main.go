@@ -125,6 +125,10 @@ func main() {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		// Every request context is derived from the server lifecycle context
+		// so cancelling it interrupts active streams and blocking handlers
+		// before http.Server.Shutdown waits for them.
+		BaseContext: func(net.Listener) context.Context { return srv.Context() },
 	}
 	serveErr := make(chan error, 1)
 	go func() {
@@ -141,14 +145,26 @@ func main() {
 	select {
 	case <-ctx.Done():
 		logger.Info("tingyu-server shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		// Cancel first: active streams and blocking requests observe the
+		// shutdown signal immediately, then Shutdown gets a short grace period
+		// before forceful Close. Total budget stays well under procd's
+		// term_timeout (15s) and our own 3s+4s target.
+		srv.Cancel()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			logger.Warn("http shutdown", "error", err)
 			_ = httpServer.Close()
 		}
-		if err := srv.Close(); err != nil {
-			logger.Warn("server close", "error", err)
+		cancel()
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- srv.Close() }()
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				logger.Warn("server close", "error", err)
+			}
+		case <-time.After(4 * time.Second):
+			logger.Warn("server close timed out")
 		}
 	case err := <-serveErr:
 		if err != nil && err != http.ErrServerClosed {
