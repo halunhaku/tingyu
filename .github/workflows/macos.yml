@@ -1,5 +1,4 @@
-# Go client CI: the repository's only workflow since M7 removed the other
-# client (plan §6 M7, docs/plan/2026-10-26-macos-mygo-m7-record.md).
+# Go client CI on macOS: builds, tests and packages the .app + DMG.
 #
 # What runs on every client change:
 #   gofmt -l (no output allowed) → go vet → go test -race → bundle.sh (ad-hoc
@@ -33,6 +32,9 @@ on:
       - 'client/**'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: go-client-${{ github.ref }}

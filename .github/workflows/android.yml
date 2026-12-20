@@ -18,6 +18,9 @@ on:
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: android-client-${{ github.ref }}
   cancel-in-progress: true

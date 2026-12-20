@@ -20,11 +20,13 @@ depends=(
 	'webkit2gtk-4.1'
 	'xdg-utils'
 )
-# Go 1.27 or newer: client/go.mod pins the floor.
-makedepends=('go')
+optdepends=('xdg-desktop-portal: native file chooser dialog')
+# Go 1.27 or newer: client/go.mod pins the Go toolchain floor.
+makedepends=('go>=1.27')
 # Builds the working tree the PKGBUILD lives in, not a release tarball: this
-# package is for trying the port, and the version in go.mod and README must
-# not drift from what is installed.
+# package is for trying the port. pkgver must stay in sync with
+# client/mygo.json and client/internal/ui/model/state.go
+# (client/scripts/check-versions.sh verifies all three).
 source=()
 sha256sums=()
 
@@ -33,6 +35,11 @@ build() {
 	# Keep source paths (no -trimpath) so MyGo 1.0 native modules (e.g. sqlite)
 	# can locate their module directory at runtime.
 	CGO_ENABLED=0 go build -o "$srcdir/tingyu" .
+}
+
+check() {
+	cd "$startdir/../client"
+	CGO_ENABLED=0 go test -short ./...
 }
 
 package() {

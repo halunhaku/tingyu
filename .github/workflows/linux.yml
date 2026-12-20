@@ -18,12 +18,17 @@ on:
       - main
     paths:
       - 'client/**'
+      - 'pkgbuild/PKGBUILD'
       - '.github/workflows/linux.yml'
   pull_request:
     paths:
       - 'client/**'
+      - 'pkgbuild/PKGBUILD'
       - '.github/workflows/linux.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: go-client-linux-${{ github.ref }}
@@ -72,3 +77,40 @@ jobs:
         run: |
           GOOS=windows GOARCH=amd64 go build ./...
           GOOS=darwin GOARCH=arm64 go build ./...
+
+      - name: Headless & server gate
+        working-directory: .
+        run: |
+          set -euo pipefail
+
+          cd client
+          CGO_ENABLED=0 go vet -tags tingyu_headless \
+            ./internal/sqldb/... ./internal/library/... ./internal/sources/... \
+            ./internal/enrich/... ./internal/metadata/... ./internal/images/... \
+            ./internal/server/... ./cmd/tingyu-server
+
+          CGO_ENABLED=0 go test -tags tingyu_headless -short -count=1 \
+            ./internal/sqldb/... ./internal/library/... ./internal/sources/... \
+            ./internal/enrich/... ./internal/metadata/... ./internal/images/... \
+            ./internal/server/...
+
+          if go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -i mygo; then
+            echo "tingyu-server must not depend on mygo" >&2
+            exit 1
+          else
+            echo "CLEAN: no mygo deps for tingyu-server"
+          fi
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -tags tingyu_headless -o /dev/null ./cmd/tingyu-server
+          cd ..
+
+          if command -v node >/dev/null 2>&1; then
+            node --check client/internal/server/web/app.js
+          else
+            echo "node not found; skipping JS syntax check"
+          fi
+
+          bash client/scripts/check-versions.sh
+          bash -n client/scripts/server-build.sh
+          sh -n deploy/istoreos/tingyu-server.init

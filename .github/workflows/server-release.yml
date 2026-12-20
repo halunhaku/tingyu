@@ -1,9 +1,9 @@
 # Headless server release workflow.
 #
 # Triggered by `server-v*` tags (or manually with a version input). Runs the
-# headless Go test suite, checks that tingyu-server has no mygo dependency,
-# cross-builds static linux-amd64 / linux-arm64 binaries with SHA256SUMS and
-# publishes them together with the iStoreOS deployment files.
+# headless Go checks and test suite, checks that tingyu-server has no mygo
+# dependency, cross-builds static linux-amd64 / linux-arm64 binaries with
+# SHA256SUMS and publishes them together with the iStoreOS deployment files.
 name: Server release
 
 on:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag, e.g. server-v0.1.0 (also used as TINGYU_VERSION)'
+        description: 'Release tag, e.g. server-v0.1.0-alpha'
         required: true
         type: string
 
@@ -29,9 +29,9 @@ jobs:
     name: test, build static binaries, publish release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: client/go.mod
           cache: true
@@ -47,26 +47,57 @@ jobs:
           if [[ "$TAG" != server-v* ]]; then
             TAG="server-v${TAG#v}"
           fi
+          VERSION="${TAG#server-v}"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "release tag: $TAG"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "release tag: $TAG (version: $VERSION)"
+
+      - name: gofmt
+        working-directory: client
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt wants to change these files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Headless server vet
+        working-directory: client
+        run: |
+          CGO_ENABLED=0 go vet -tags tingyu_headless \
+            ./internal/sqldb/... ./internal/library/... ./internal/sources/... \
+            ./internal/enrich/... ./internal/metadata/... ./internal/images/... \
+            ./internal/server/... ./cmd/tingyu-server
 
       - name: Headless server tests
         working-directory: client
-        run: CGO_ENABLED=0 go test -tags tingyu_headless ./internal/sqldb/... ./internal/library/... ./internal/sources/... ./internal/server/...
+        run: |
+          CGO_ENABLED=0 go test -tags tingyu_headless -short -count=1 \
+            ./internal/sqldb/... ./internal/library/... ./internal/sources/... \
+            ./internal/enrich/... ./internal/metadata/... ./internal/images/... \
+            ./internal/server/...
 
       - name: Verify tingyu-server has no mygo dependency
         working-directory: client
         run: |
-          if go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -qi mygo; then
+          if go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -i mygo; then
             echo "tingyu-server must not depend on mygo:" >&2
-            go list -tags tingyu_headless -deps ./cmd/tingyu-server | grep -i mygo >&2
             exit 1
           fi
           echo "CLEAN: no mygo deps"
 
+      - name: Check embedded web admin JavaScript
+        run: |
+          if command -v node >/dev/null 2>&1; then
+            node --check client/internal/server/web/app.js
+          else
+            echo "node not found; skipping JS syntax check"
+          fi
+
       - name: Build static server binaries
         working-directory: client
-        run: TINGYU_VERSION="$TAG" ./scripts/server-build.sh all
+        run: TINGYU_VERSION="$VERSION" ./scripts/server-build.sh all
 
       - name: Publish release
         env:
@@ -79,11 +110,13 @@ jobs:
             deploy/istoreos/tingyu-server.init
             deploy/istoreos/tingyu-server.env.example
           )
+          title="听屿服务端 v${VERSION}"
           notes="听屿无头服务端（tingyu-server）静态二进制，用于 iStoreOS / Linux 软路由。包含 linux-amd64 与 linux-arm64，校验值见 SHA256SUMS，部署脚本见 deploy/istoreos/。"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --title "$title" --notes "$notes"
           else
             gh release create "$TAG" "${assets[@]}" \
-              --title "听屿服务端 ${TAG}" \
+              --title "$title" \
               --notes "$notes"
           fi

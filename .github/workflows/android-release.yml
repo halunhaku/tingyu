@@ -1,8 +1,15 @@
-# Android client pre-release workflow.
+# Android client release workflow.
 #
 # Triggered by `android-v*` tags (or manually) so the path-filtered CI in
-# android.yml stays untouched. Builds the debug APK, runs the JVM unit tests
-# and attaches the APK to a GitHub pre-release.
+# android.yml stays untouched. Runs unit tests + lint, then builds a signed
+# release APK when the Android signing secrets are configured, or falls back
+# to an unsigned debug APK with an explicit note in the release body.
+#
+# Signing secrets (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64    base64 of the release .jks / .keystore
+#   ANDROID_KEYSTORE_PASSWORD  keystore password
+#   ANDROID_KEY_ALIAS          key alias
+#   ANDROID_KEY_PASSWORD       key password
 name: Android client release
 
 on:
@@ -23,9 +30,12 @@ concurrency:
   group: android-release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  HAS_SIGNING: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+
 jobs:
   release:
-    name: testDebugUnitTest, assembleDebug, publish pre-release
+    name: testDebugUnitTest, lintDebug, build APK, publish pre-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,27 +53,133 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Unit tests and debug APK
+      - name: Resolve release tag and version
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ "$TAG" == android-v* ]]; then
+            VERSION_NAME="${TAG#android-v}"
+          else
+            VERSION_NAME="${TAG#v}"
+          fi
+          # Derive a monotonic versionCode from semver (major*10000 + minor*100 + patch),
+          # falling back to the workflow run number when the tag is not numeric semver.
+          if [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            VERSION_CODE=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          else
+            VERSION_CODE="${{ github.run_number }}"
+          fi
+          if [ "$VERSION_CODE" -lt 2 ]; then
+            VERSION_CODE=2
+          fi
+          {
+            echo "TAG=$TAG"
+            echo "TINGYU_VERSION_NAME=$VERSION_NAME"
+            echo "TINGYU_VERSION_CODE=$VERSION_CODE"
+          } >> "$GITHUB_ENV"
+          echo "tag=$TAG versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+
+      # app/build.gradle.kts is owned by the Android module; override its
+      # defaultConfig and release signingConfig from the runner through a
+      # temporary Gradle init script instead of modifying the repo.
+      - name: Write Gradle version/signing init script
+        run: |
+          cat > "$RUNNER_TEMP/tingyu-release.gradle" <<'EOF'
+          gradle.allprojects { project ->
+            project.afterEvaluate {
+              def android = project.extensions.findByName('android')
+              if (android == null) return
+              def versionName = System.getenv('TINGYU_VERSION_NAME')
+              if (versionName) {
+                android.defaultConfig.versionName = versionName
+              }
+              def versionCode = System.getenv('TINGYU_VERSION_CODE')
+              if (versionCode) {
+                android.defaultConfig.versionCode = Integer.parseInt(versionCode)
+              }
+              def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+              if (keystorePath) {
+                def signing = android.signingConfigs.findByName('release') ?: android.signingConfigs.create('release')
+                signing.storeFile = new File(keystorePath)
+                signing.storePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                signing.keyAlias = System.getenv('ANDROID_KEY_ALIAS')
+                signing.keyPassword = System.getenv('ANDROID_KEY_PASSWORD')
+                android.buildTypes.release.signingConfig = signing
+              }
+            }
+          }
+          EOF
+
+      - name: Unit tests and lint
         working-directory: android
-        run: ./gradlew testDebugUnitTest assembleDebug
+        run: ./gradlew -I "$RUNNER_TEMP/tingyu-release.gradle" testDebugUnitTest lintDebug
+
+      - name: Decode release keystore
+        if: env.HAS_SIGNING == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: env.HAS_SIGNING == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew -I "$RUNNER_TEMP/tingyu-release.gradle" assembleRelease
+
+      - name: Build unsigned debug APK (no signing secrets configured)
+        if: env.HAS_SIGNING != 'true'
+        working-directory: android
+        run: ./gradlew -I "$RUNNER_TEMP/tingyu-release.gradle" assembleDebug
+
+      - name: Clean up release keystore
+        if: always() && env.HAS_SIGNING == 'true'
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Prepare APK asset
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "tingyu-${TAG}-debug.apk"
-          ls -lh "tingyu-${TAG}-debug.apk"
+          set -euo pipefail
+          if [ "$HAS_SIGNING" = "true" ]; then
+            APK="android/app/build/outputs/apk/release/app-release.apk"
+            ASSET="tingyu-${TAG}-release.apk"
+          else
+            APK="android/app/build/outputs/apk/debug/app-debug.apk"
+            ASSET="tingyu-${TAG}-debug.apk"
+          fi
+          if [ ! -f "$APK" ]; then
+            echo "APK not found: $APK" >&2
+            exit 1
+          fi
+          cp "$APK" "$ASSET"
+          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+          ls -lh "$ASSET"
 
       - name: Publish pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ASSET="tingyu-${TAG}-debug.apk"
+          set -euo pipefail
+          if [ "$HAS_SIGNING" = "true" ]; then
+            KIND_NOTE="正式签名 Release APK（由仓库签名 secrets 构建，使用一致签名密钥，可直接覆盖升级）。"
+          else
+            KIND_NOTE="未配置 Android 签名 secrets，本次自动回退为 Debug APK（随机调试签名，不能覆盖升级正式包）。"
+          fi
+          TITLE="听屿 Android ${TAG}"
+          NOTES="听屿 Android 客户端预览安装包（versionName ${TINGYU_VERSION_NAME}, versionCode ${TINGYU_VERSION_CODE}，支持 Android 8.0+ / minSdk 26）。${KIND_NOTE}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
           else
             gh release create "$TAG" "$ASSET" \
               --prerelease \
-              --title "听屿 Android $TAG" \
-              --notes "听屿 Android 客户端预览安装包（Debug APK，支持 Android 8.0+ / minSdk 26）。"
+              --title "$TITLE" \
+              --notes "$NOTES"
           fi
