@@ -136,8 +136,8 @@ class MultiSourceEnricher(
             }
         }
         val sorted = scored.sortedWith(
-            compareBy<LyricsCandidate> { if (com.halunhaku.tingyu.domain.model.TrackMatchFormat.providerRank(it.provider) == 0) 0 else 1 }
-                .thenByDescending { it.isSynced }
+            compareByDescending<LyricsCandidate> { it.isSynced }
+                .thenBy { if (com.halunhaku.tingyu.domain.model.TrackMatchFormat.providerRank(it.provider) == 0) 0 else 1 }
                 .thenByDescending { it.score }
                 .thenBy { com.halunhaku.tingyu.domain.model.TrackMatchFormat.providerRank(it.provider) },
         )

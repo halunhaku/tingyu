@@ -66,11 +66,11 @@ class TrackMatchFormatTest {
     @Test
     fun sortCandidatesPreferQQKeepsQQMusicFirstSource() {
         val raw = listOf(
-            LyricsCandidate(provider = "lrclib", title = "晴天", artist = "周杰伦", lyrics = "[00:01.00]a", isSynced = true, score = 230),
-            LyricsCandidate(provider = "netease", title = "晴天", artist = "周杰伦", lyrics = "[00:01.00]b", isSynced = true, score = 220),
-            LyricsCandidate(provider = "kugou", title = "晴天", artist = "周杰伦", lyrics = "[00:01.00]c", isSynced = true, score = 220),
-            LyricsCandidate(provider = "qqmusic", title = "晴天", artist = "周杰伦", lyrics = "[00:01.00]d", isSynced = true, score = 180),
-            LyricsCandidate(provider = "qqmusic", title = "晴天 (原版)", artist = "周杰伦", lyrics = "[00:01.00]e", isSynced = true, score = 220),
+            LyricsCandidate(provider = "lrclib", title = "晴天", artist = "周杰伦", album = null, durationSec = 269.0, lyrics = "[00:01.00]a", isSynced = true, score = 230),
+            LyricsCandidate(provider = "netease", title = "晴天", artist = "周杰伦", album = null, durationSec = 269.0, lyrics = "[00:01.00]b", isSynced = true, score = 220),
+            LyricsCandidate(provider = "kugou", title = "晴天", artist = "周杰伦", album = null, durationSec = 269.0, lyrics = "[00:01.00]c", isSynced = true, score = 220),
+            LyricsCandidate(provider = "qqmusic", title = "晴天", artist = "周杰伦", album = null, durationSec = 269.0, lyrics = "[00:01.00]d", isSynced = true, score = 180),
+            LyricsCandidate(provider = "qqmusic", title = "晴天 (原版)", artist = "周杰伦", album = null, durationSec = 269.0, lyrics = "[00:01.00]e", isSynced = true, score = 220),
         )
         val sorted = TrackMatchFormat.sortCandidatesPreferQQ(raw)
         assertEquals("qqmusic", sorted[0].provider)
