@@ -42,13 +42,14 @@ class TingyuServerMapperTest {
             playCount = 3,
             lastPlayedAt = "2026-12-18T22:10:00Z",
         )
-        val coverCalls = mutableListOf<String>()
-        val scanned = TingyuServerMapper.toScannedTrack(remote) { id ->
-            coverCalls.add(id)
-            "http://100.64.0.1:8787/api/v1/tracks/$id/cover?token=t"
+        val coverCalls = mutableListOf<Pair<String, String>>()
+        val scanned = TingyuServerMapper.toScannedTrack(remote) { id, version ->
+            coverCalls.add(id to version)
+            "http://100.64.0.1:8787/api/v1/tracks/$id/cover?v=$version"
         }!!
         val remoteId = remote.id
-        assertEquals(listOf(remoteId), coverCalls)
+        val expectedVersion = TingyuServerMapper.coverVersion(remote)!!
+        assertEquals(listOf(remoteId to expectedVersion), coverCalls)
         assertEquals(remoteId, scanned.filePathOrUrl)
         assertEquals("我的地盘", scanned.title)
         assertEquals("周杰伦", scanned.artist)
@@ -65,13 +66,17 @@ class TingyuServerMapperTest {
         assertEquals("2024-05-01T12:00:00Z", scanned.lastModified)
         assertNull(scanned.coverArtPath)
         assertTrue(scanned.coverArtUrl!!.startsWith("http://100.64.0.1:8787/api/v1/tracks/"))
-        assertTrue(scanned.coverArtUrl!!.endsWith("/cover?token=t"))
+        assertTrue(scanned.coverArtUrl!!.endsWith("/cover?v=$expectedVersion"))
+        assertFalse(scanned.coverArtUrl!!.contains("token="))
         assertTrue(scanned.isFavorite)
         assertNull(scanned.lyrics)
+        assertEquals("2026-01-02T03:04:05.000000Z", scanned.dateAdded)
+        assertEquals(3L, scanned.playCount)
+        assertEquals("2026-12-18T22:10:00.000000Z", scanned.lastPlayedAt)
     }
 
     @Test
-    fun usesExternalCoverWhenNoCachedCoverAndFallsBackToPlaceholders() {
+    fun externalCoverAlsoRoutsThroughVersionedServerCoverUrl() {
         val remote = ServerTrack(
             id = "src-1::/a.mp3",
             title = "未知曲目",
@@ -85,7 +90,12 @@ class TingyuServerMapperTest {
             coverArtPath = "",
             coverArtUrl = "https://img.example/cover.jpg",
         )
-        val scanned = TingyuServerMapper.toScannedTrack(remote) { error("must not call cover endpoint") }!!
+        val version = TingyuServerMapper.coverVersion(remote)!!
+        val scanned = TingyuServerMapper.toScannedTrack(remote) { id, v ->
+            assertEquals(remote.id, id)
+            assertEquals(version, v)
+            "http://100.64.0.1:8787/api/v1/tracks/$id/cover?v=$v"
+        }!!
         assertEquals(UNKNOWN_ARTIST, scanned.artist)
         assertEquals(UNKNOWN_ALBUM, scanned.album)
         assertEquals(0.0, scanned.duration, 0.0)
@@ -93,7 +103,9 @@ class TingyuServerMapperTest {
         assertNull(scanned.discNumber)
         assertNull(scanned.year)
         assertEquals("mp3", scanned.fileFormat)
-        assertEquals("https://img.example/cover.jpg", scanned.coverArtUrl)
+        assertTrue(scanned.coverArtUrl!!.startsWith("http://100.64.0.1:8787/api/v1/tracks/"))
+        assertTrue(scanned.coverArtUrl!!.endsWith("/cover?v=$version"))
+        assertFalse(scanned.coverArtUrl!!.contains("token="))
         assertFalse(scanned.isFavorite)
     }
 
@@ -101,8 +113,9 @@ class TingyuServerMapperTest {
     fun noCoverPathOrUrlMapsToNullCover() {
         val scanned = TingyuServerMapper.toScannedTrack(
             ServerTrack(id = "src-1::/a.flac", title = "A", coverArtPath = "", coverArtUrl = ""),
-        ) { "should-not-be-used" }!!
+        ) { _, _ -> error("should-not-be-used") }!!
         assertNull(scanned.coverArtUrl)
+        assertNull(TingyuServerMapper.coverVersion(ServerTrack(id = "x", coverArtUrl = "  ")))
     }
 
     // ---- Bidirectional sync mapping ---------------------------------------

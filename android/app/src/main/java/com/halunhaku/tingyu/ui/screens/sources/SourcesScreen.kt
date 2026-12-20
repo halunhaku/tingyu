@@ -45,6 +45,7 @@ import com.halunhaku.tingyu.data.db.MusicSourceEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.domain.model.SyncProgress
+import com.halunhaku.tingyu.sources.SourceDuplicateHints
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
 import com.halunhaku.tingyu.ui.components.TingyuLoadingSkeleton
@@ -253,8 +254,14 @@ fun SourcesScreen(
             container = container,
             onDismiss = { showTingyuServerDialog = false },
             onAdded = { source ->
-                notifier("已添加听屿服务端「${source.name}」，开始同步")
-                startSync(source)
+                appScope.launch {
+                    val hint = runCatching { repository.getSources() }
+                        .getOrNull()
+                        ?.let { SourceDuplicateHints.hintForAddedSource(source, it) }
+                    val base = "已添加听屿服务端「${source.name}」，开始同步"
+                    notifier(if (hint != null) "$base。$hint" else base)
+                    startSync(source)
+                }
             },
         )
     }

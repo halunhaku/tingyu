@@ -13,6 +13,9 @@ import com.halunhaku.tingyu.enrich.MultiSourceEnricher
 import com.halunhaku.tingyu.playback.TingyuExoPlayerController
 import com.halunhaku.tingyu.sources.PrefsPlaylistMappingStore
 import com.halunhaku.tingyu.sources.SourceCoordinatorImpl
+import com.halunhaku.tingyu.sources.TingyuServerClient
+import com.halunhaku.tingyu.sources.TingyuServerCoverAuth
+import com.halunhaku.tingyu.sources.TingyuServerCoverAuthInterceptor
 import com.halunhaku.tingyu.sources.TingyuServerSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,12 +69,49 @@ class AppContainer(context: Context) {
             .build()
     }
 
+    /**
+     * Long-timeout client for server-side AI enrichment, lyric matching and
+     * batch job triggers (the server may spend up to ~90s on one track).
+     */
+    val longTimeoutHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val playlistMappingStore: PrefsPlaylistMappingStore by lazy {
+        PrefsPlaylistMappingStore(appContext)
+    }
+
+    /**
+     * Resolves the Bearer token for a `tingyu_server` cover URL from the
+     * in-memory source registry so cover URLs stored in Room stay token-free.
+     */
+    val tingyuServerCoverAuth: TingyuServerCoverAuth by lazy {
+        TingyuServerCoverAuth(
+            credentialStore = credentialStore,
+            loadServerSources = { libraryRepository.getSources() },
+        )
+    }
+
+    /** Coil's HTTP client: adds Bearer auth only for `/api/v1/tracks/.../cover`. */
+    val coverImageHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .addInterceptor(
+                TingyuServerCoverAuthInterceptor { url -> tingyuServerCoverAuth.tokenFor(url) },
+            )
+            .build()
+    }
+
     val tingyuServerSync: TingyuServerSync by lazy {
         TingyuServerSync(
             repository = libraryRepository,
             credentialStore = credentialStore,
             httpClient = httpClient,
-            playlistMappings = PrefsPlaylistMappingStore(appContext),
+            longHttpClient = longTimeoutHttpClient,
+            playlistMappings = playlistMappingStore,
             scope = appScope,
         )
     }
@@ -119,6 +159,12 @@ class AppContainer(context: Context) {
             credentialStore = credentialStore,
             httpClient = httpClient,
             serverSync = tingyuServerSync,
+            tingyuServerClient = TingyuServerClient(
+                http = httpClient,
+                longHttp = longTimeoutHttpClient,
+            ),
+            playlistMappings = playlistMappingStore,
+            onServerSourcesChanged = { tingyuServerCoverAuth.invalidate() },
         )
     }
 }

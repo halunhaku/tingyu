@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.os.Process
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.datasource.DefaultDataSource
@@ -129,6 +130,17 @@ class TingyuPlaybackService : MediaSessionService() {
         val components = PlaybackPlayerHolder.ensure(applicationContext)
         val builder = MediaSession.Builder(this, components.player)
         contentPendingIntent()?.let { builder.setSessionActivity(it) }
+        builder.setCallback(object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult =
+                if (isAllowedController(controller)) {
+                    super.onConnect(session, controller)
+                } else {
+                    MediaSession.ConnectionResult.reject()
+                }
+        })
         val session = builder.build()
         mediaSession = session
         // Media3 only attaches its MediaNotificationManager (and starts the
@@ -158,6 +170,19 @@ class TingyuPlaybackService : MediaSessionService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    /**
+     * Only this app, the system media stack (SystemUI/notification/Bluetooth/
+     * Android Auto) and trusted platform controllers may connect to the
+     * session; arbitrary third-party packages are rejected.
+     */
+    private fun isAllowedController(controller: MediaSession.ControllerInfo): Boolean {
+        if (controller.isTrusted) return true
+        if (controller.uid == Process.myUid() || controller.uid == Process.SYSTEM_UID) return true
+        val pkg = controller.packageName
+        if (pkg == packageName) return true
+        return pkg in ALLOWED_CONTROLLER_PACKAGES
+    }
+
     private fun contentPendingIntent(): PendingIntent? {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
         launchIntent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -170,6 +195,16 @@ class TingyuPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private val ALLOWED_CONTROLLER_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.bluetooth",
+            "com.android.car",
+            "com.android.car.media",
+            "com.google.android.car",
+            "com.google.android.projection.gearhead",
+        )
+
         /**
          * Starts the foreground media service. Safe to call when the app is in
          * the background: Android 12+ may reject the start, in which case

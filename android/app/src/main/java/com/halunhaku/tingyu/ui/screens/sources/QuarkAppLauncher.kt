@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 
 /**
  * Quark app package names and the helpers used by the one-tap in-app login
@@ -27,12 +28,16 @@ object QuarkAppPackages {
  * neither app is present. Requires the `<queries>` entries in AndroidManifest
  * for package visibility on Android 11+.
  */
-@Suppress("DEPRECATION")
 fun findInstalledQuarkPackage(context: Context): String? {
     val packageManager = context.packageManager
     val installed = QuarkAppPackages.CANDIDATES.filter { packageName ->
         try {
-            packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
             true
         } catch (_: PackageManager.NameNotFoundException) {
             false

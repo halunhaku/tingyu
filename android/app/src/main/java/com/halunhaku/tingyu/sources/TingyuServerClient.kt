@@ -64,6 +64,7 @@ class TingyuServerClient(
     private val http: OkHttpClient,
     baseUrl: String = "",
     token: String = "",
+    private val longHttp: OkHttpClient = http,
 ) {
     private val normalizedBaseUrl: String =
         if (baseUrl.isBlank()) "" else normalizeBaseUrl(baseUrl)
@@ -71,7 +72,7 @@ class TingyuServerClient(
 
     /** Returns a client bound to another server/token, reusing the OkHttp pool. */
     fun configured(baseUrl: String, token: String): TingyuServerClient =
-        TingyuServerClient(http, baseUrl, token)
+        TingyuServerClient(http, baseUrl, token, longHttp)
 
     // ---- System -----------------------------------------------------------
 
@@ -427,7 +428,11 @@ class TingyuServerClient(
 
     /** `POST /api/v1/tracks/{id}/lyrics/match` — server-side multi-source match. */
     suspend fun matchTrackLyrics(trackId: String): Result<ServerLyricsMatchResponse> = sourceResult {
-        val response = authenticatedPost("/api/v1/tracks/${encodePathSegment(trackId)}/lyrics/match", "{}")
+        val response = authenticatedPost(
+            "/api/v1/tracks/${encodePathSegment(trackId)}/lyrics/match",
+            "{}",
+            client = longHttp,
+        )
         decode<ServerLyricsMatchResponse>(response.body)
     }
 
@@ -463,10 +468,14 @@ class TingyuServerClient(
         decode<ServerAiSettings>(response.body)
     }
 
-    /** `POST /api/v1/tracks/{id}/enrich/ai` (synchronous; allow a long timeout). */
+    /** `POST /api/v1/tracks/{id}/enrich/ai` (synchronous; uses the long-timeout client). */
     suspend fun enrichTrackAi(trackId: String, apply: Boolean = true): Result<ServerAiEnrichResponse> = sourceResult {
         val body = buildJsonObject { put("apply", apply) }.toString()
-        val response = authenticatedPost("/api/v1/tracks/${encodePathSegment(trackId)}/enrich/ai", body)
+        val response = authenticatedPost(
+            "/api/v1/tracks/${encodePathSegment(trackId)}/enrich/ai",
+            body,
+            client = longHttp,
+        )
         decode<ServerAiEnrichResponse>(response.body)
     }
 
@@ -485,7 +494,7 @@ class TingyuServerClient(
                 }
             }
         }.toString()
-        val response = authenticatedPost("/api/v1/enrich/ai/batch", body)
+        val response = authenticatedPost("/api/v1/enrich/ai/batch", body, client = longHttp)
         decode<ServerJobEnvelope>(response.body).job
     }
 
@@ -515,19 +524,22 @@ class TingyuServerClient(
     }
 
     /**
-     * Cover URL for Coil/the system image loader: `/cover?token=<token>`.
-     * The server accepts the URL-encoded query token for this endpoint.
+     * Versioned cover URL for Coil/the system image loader:
+     * `/api/v1/tracks/{id}/cover?v=<version>`.
+     *
+     * The token is intentionally NOT embedded in the URL: it stays out of
+     * Room/backups and is attached as an `Authorization: Bearer` header by the
+     * shared Coil OkHttp interceptor.
      */
-    fun coverUrl(remoteTrackId: String): String {
-        requireToken()
+    fun coverUrl(remoteTrackId: String, version: String? = null): String {
         val id = remoteTrackId.trim()
         if (id.isEmpty()) {
             throw SourceOperationException(SourceErrorKind.OTHER, "曲目缺少远程 ID")
         }
-        return url(
-            "/api/v1/tracks/${encodePathSegment(id)}/cover",
-            listOf("token" to bearerToken),
-        )
+        val query = version?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { listOf("v" to it) }
+            ?: emptyList()
+        return url("/api/v1/tracks/${encodePathSegment(id)}/cover", query)
     }
 
     // ---- Internals --------------------------------------------------------
@@ -553,8 +565,12 @@ class TingyuServerClient(
         return response
     }
 
-    private suspend fun authenticatedPost(path: String, jsonBody: String): HttpResponse =
-        authenticatedSend("POST", path, jsonBody = jsonBody)
+    private suspend fun authenticatedPost(
+        path: String,
+        jsonBody: String,
+        client: OkHttpClient = http,
+    ): HttpResponse =
+        authenticatedSend("POST", path, jsonBody = jsonBody, client = client)
 
     private suspend fun authenticatedPut(path: String, jsonBody: String): HttpResponse =
         authenticatedSend("PUT", path, jsonBody = jsonBody)
@@ -572,6 +588,7 @@ class TingyuServerClient(
         path: String,
         query: List<Pair<String, String>> = emptyList(),
         jsonBody: String? = null,
+        client: OkHttpClient = http,
     ): HttpResponse {
         val builder = Request.Builder()
             .url(url(path, query))
@@ -585,21 +602,34 @@ class TingyuServerClient(
             "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
             else -> throw IllegalArgumentException("unsupported method: $method")
         }
-        val response = execute(builder.build())
+        val response = execute(builder.build(), client)
         if (response.code !in 200..299) throw apiFailure(response.code, response.body)
         return response
     }
 
-    private suspend fun execute(request: Request): HttpResponse = withContext(Dispatchers.IO) {
-        try {
-            http.newCall(request).execute().use { response ->
-                HttpResponse(response.code, response.body?.string().orEmpty())
+    private suspend fun execute(request: Request, client: OkHttpClient = http): HttpResponse =
+        withContext(Dispatchers.IO) {
+            // Defence in depth: even if a caller built a URL manually, never
+            // send cleartext HTTP to a public host.
+            ensureAllowedRequestUrl(request.url)
+            try {
+                client.newCall(request).execute().use { response ->
+                    HttpResponse(response.code, response.body?.string().orEmpty())
+                }
+            } catch (e: IOException) {
+                throw SourceOperationException(
+                    SourceErrorKind.NETWORK,
+                    "无法连接听屿服务端：${e.message ?: "请求失败"}",
+                    e,
+                )
             }
-        } catch (e: IOException) {
+        }
+
+    private fun ensureAllowedRequestUrl(url: okhttp3.HttpUrl) {
+        if (url.scheme == "http" && !isAllowedCleartextHost(url.host)) {
             throw SourceOperationException(
-                SourceErrorKind.NETWORK,
-                "无法连接听屿服务端：${e.message ?: "请求失败"}",
-                e,
+                SourceErrorKind.OTHER,
+                SourceErrorMessages.TINGYU_SERVER_HTTPS_REQUIRED,
             )
         }
     }
@@ -673,7 +703,7 @@ class TingyuServerClient(
                 else -> SourceErrorKind.OTHER
             }
         }
-        return SourceOperationException(kind, message)
+        return SourceOperationException(kind, message, code = error?.code?.takeIf { it.isNotBlank() })
     }
 
     private fun defaultHttpMessage(code: Int): String = when (code) {
@@ -699,8 +729,9 @@ class TingyuServerClient(
 
         /**
          * Trims whitespace and any trailing slash. Accepts only http(s) URLs
-         * with a host; query and fragment are dropped because the API base is
-         * always `BASE/api/v1` (docs/server-api.md §1.1).
+         * whose base is the server root (no non-empty path, e.g. `/api/v1` is
+         * rejected). Cleartext `http://` is allowed only for private LAN /
+         * Tailscale / loopback hosts; public hosts must use `https://`.
          */
         fun normalizeBaseUrl(raw: String): String {
             val trimmed = raw.trim()
@@ -717,11 +748,71 @@ class TingyuServerClient(
                     SourceErrorMessages.TINGYU_SERVER_INVALID_URL,
                 )
             }
+            if (parsed.encodedPath.isNotEmpty() && parsed.encodedPath != "/") {
+                throw SourceOperationException(
+                    SourceErrorKind.OTHER,
+                    SourceErrorMessages.TINGYU_SERVER_BASE_PATH_NOT_ALLOWED,
+                )
+            }
+            if (parsed.scheme == "http" && !isAllowedCleartextHost(parsed.host)) {
+                throw SourceOperationException(
+                    SourceErrorKind.OTHER,
+                    SourceErrorMessages.TINGYU_SERVER_HTTPS_REQUIRED,
+                )
+            }
             val builder = parsed.newBuilder()
             if (parsed.query != null) builder.query(null)
             if (parsed.fragment != null) builder.fragment(null)
+            if (parsed.encodedPath != "/") builder.encodedPath("/")
             return builder.build().toString().trimEnd('/')
         }
+
+        /**
+         * Cleartext HTTP is only allowed on LAN / Tailscale / loopback:
+         *  - RFC1918 IPv4: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+         *  - Tailscale CGNAT: 100.64.0.0/10
+         *  - loopback: 127.0.0.0/8, localhost, ::1
+         *  - LAN/Tailscale hostnames: single-label names (`istoreos`),
+         *    `.local`, `.lan`, `.ts.net`.
+         */
+        fun isAllowedCleartextHost(rawHost: String): Boolean {
+            val host = rawHost.trim().trimEnd('.').lowercase()
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "::1" || host == "[::1]") return true
+            parseIpv4(host)?.let { ip ->
+                return isPrivateIpv4(ip[0], ip[1]) || isTailscaleIpv4(ip[0], ip[1]) ||
+                    ip[0] == 127
+            }
+            if (host == "ts.net" || host.endsWith(".ts.net")) return true
+            if (host.endsWith(".local") || host.endsWith(".lan")) return true
+            // Single-label host names (no dot) are LAN/mDNS/router names.
+            if (!host.contains('.') && !host.contains(':')) return true
+            return false
+        }
+
+        private fun parseIpv4(host: String): IntArray? {
+            val parts = host.split('.')
+            if (parts.size != 4) return null
+            val out = IntArray(4)
+            for (i in parts.indices) {
+                val part = parts[i]
+                if (part.isEmpty() || part.length > 3 || part.any { !it.isDigit() }) return null
+                val value = part.toIntOrNull() ?: return null
+                if (value !in 0..255) return null
+                out[i] = value
+            }
+            return out
+        }
+
+        private fun isPrivateIpv4(a: Int, b: Int): Boolean = when {
+            a == 10 -> true
+            a == 172 && b in 16..31 -> true
+            a == 192 && b == 168 -> true
+            else -> false
+        }
+
+        private fun isTailscaleIpv4(a: Int, b: Int): Boolean =
+            a == 100 && b in 64..127
 
         /** RFC 3986 unreserved-only percent encoding, used for path segments. */
         fun encodePathSegment(value: String): String = percentEncode(value)

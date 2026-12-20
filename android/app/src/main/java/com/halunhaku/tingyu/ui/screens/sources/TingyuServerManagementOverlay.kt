@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -606,12 +607,17 @@ fun TingyuServerManagementOverlay(
             onConfirm = {
                 deleteTarget = null
                 scope.launch {
-                    manager.deleteSource(localSourceId, target.id)
-                        .onSuccess {
-                            notifier("已删除软路由来源「${target.name}」")
-                            refreshKey += 1
-                        }
-                        .onFailure { notifier("删除失败：${it.message ?: "未知错误"}") }
+                    val result = manager.deleteSource(localSourceId, target.id)
+                    if (result.isSuccess) {
+                        notifier("已删除软路由来源「${target.name}」，正在同步刷新本机曲库…")
+                        refreshKey += 1
+                        container.sourceCoordinator.syncSource(localSourceId)
+                            .onSuccess { count -> notifier("已同步刷新本机曲库，共 $count 首") }
+                            .onFailure { notifier("远端已删除，但同步刷新失败：${it.message ?: "未知错误"}") }
+                        refreshKey += 1
+                    } else {
+                        notifier("删除失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                    }
                 }
             },
         )
@@ -665,7 +671,11 @@ private fun MainManagerPage(
     onCancelAiJob: () -> Unit,
 ) {
     val colors = LocalTingyuColors.current
-    val sourceName = sources.firstOrNull { it.id == localSourceId }?.name
+    // The local source ID identifies our Room row; remote `sources` use
+    // server-side IDs and must never be matched against it.
+    val sourceName by produceState<String?>(initialValue = null, localSourceId) {
+        value = container.libraryRepository.getSource(localSourceId)?.name
+    }
 
     if (loading && info == null && loadError == null) {
         TingyuLoadingSkeleton(rows = 6, modifier = Modifier.padding(top = TingyuSpace.Space8))
@@ -736,21 +746,17 @@ private fun MainManagerPage(
                         onClick = onCancelScan,
                     )
                 }
+                TingyuChipButton(
+                    label = if (syncingLocal) "正在同步到本机…" else "同步到本机",
+                    icon = Icons.Filled.Check,
+                    enabled = !syncingLocal,
+                    onClick = onSyncToLocal,
+                )
             }
             val job = scanJob
             if (job != null) {
                 Spacer(Modifier.height(TingyuSpace.Space10))
                 JobProgressBlock(job = job)
-                if (!isJobActive(job) && job.status == "succeeded") {
-                    Spacer(Modifier.height(TingyuSpace.Space10))
-                    TingyuChipButton(
-                        label = if (syncingLocal) "正在同步到本机…" else "同步到本机",
-                        icon = Icons.Filled.Check,
-                        filled = true,
-                        enabled = !syncingLocal,
-                        onClick = onSyncToLocal,
-                    )
-                }
             }
         }
 
@@ -964,6 +970,7 @@ private fun MainManagerPage(
                         val label = when (job.type) {
                             "scan" -> "扫描"
                             "ai_enrich_batch" -> "批量 AI 补全"
+                            "enrich_batch" -> "多源匹配曲库"
                             else -> job.type.ifBlank { "任务" }
                         }
                         Column(

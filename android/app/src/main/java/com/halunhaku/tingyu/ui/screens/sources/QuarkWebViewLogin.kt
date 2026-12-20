@@ -50,6 +50,7 @@ import com.halunhaku.tingyu.ui.theme.TingyuType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * In-app Quark Netdisk web login.
@@ -240,7 +241,6 @@ fun QuarkWebViewLogin(
                     WebView(viewContext).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = false
                         settings.setSupportZoom(true)
@@ -265,8 +265,10 @@ fun QuarkWebViewLogin(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 loading = false
                                 progress = 1f
-                                view?.let { applyResponsiveViewport(it) }
-                                view?.let { rewriteIntentLinks(it) }
+                                if (isQuarkLoginDomain(url)) {
+                                    view?.let { applyResponsiveViewport(it) }
+                                    view?.let { rewriteIntentLinks(it) }
+                                }
                                 probe(auto = true)
                             }
 
@@ -364,6 +366,18 @@ fun QuarkWebViewLogin(
  */
 internal const val QUARK_LOGIN_URL =
     "https://uop.quark.cn/cas/custom/login?custom_login_type=mobile&client_id=532&display=pc"
+
+/**
+ * True when [rawUrl] belongs to Quark's own login domains. JavaScript
+ * injection (viewport fix + intent link rewrite) is limited to this
+ * whitelist so arbitrary navigated pages never receive injected scripts.
+ */
+internal fun isQuarkLoginDomain(rawUrl: String?): Boolean {
+    val url = rawUrl?.trim().orEmpty().toHttpUrlOrNull() ?: return false
+    if (url.scheme != "https" && url.scheme != "http") return false
+    val host = url.host.lowercase()
+    return host == "quark.cn" || host.endsWith(".quark.cn")
+}
 
 /** Quark domains that participate in the CAS login flow. */
 private val COOKIE_ORIGINS = listOf(

@@ -11,7 +11,13 @@ import com.halunhaku.tingyu.data.db.TrackEntity
 interface RemoteSyncBridge {
     fun onFavoriteChanged(track: TrackEntity, favorite: Boolean)
 
-    fun onLyricsSaved(trackId: String, lyrics: String?)
+    fun onLyricsSaved(trackId: String, lyrics: String?, previousLyrics: String?)
+
+    /**
+     * Local `tingyu_server` source ID owning this mirrored playlist, or null
+     * for playlists that are purely local (or not mapped to a server source).
+     */
+    fun playlistOwnerSourceId(playlistId: String): String?
 
     fun onPlaylistRenamed(playlistId: String, newName: String)
 

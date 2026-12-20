@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -137,6 +138,9 @@ class CredentialStore(
         cipher = KeystoreAesGcmCipher(),
     )
 
+    /** Plaintext memory cache so hot paths (Coil interceptor) avoid disk IO. */
+    private val memoryCache = ConcurrentHashMap<String, String>()
+
     // ---- WebDAV -----------------------------------------------------------
 
     suspend fun saveWebDavPassword(sourceId: String, password: String) {
@@ -147,7 +151,7 @@ class CredentialStore(
         getSecret(CredentialKeys.webDavPassword(sourceId))
 
     suspend fun clearWebDavPassword(sourceId: String) {
-        storage.remove(CredentialKeys.webDavPassword(sourceId))
+        removeSecret(CredentialKeys.webDavPassword(sourceId))
     }
 
     // ---- Quark ------------------------------------------------------------
@@ -160,7 +164,7 @@ class CredentialStore(
         getSecret(CredentialKeys.quarkCookie(sourceId))
 
     suspend fun clearQuarkCookie(sourceId: String) {
-        storage.remove(CredentialKeys.quarkCookie(sourceId))
+        removeSecret(CredentialKeys.quarkCookie(sourceId))
     }
 
     // ---- Tingyu Server ----------------------------------------------------
@@ -172,8 +176,15 @@ class CredentialStore(
     suspend fun getTingyuServerToken(sourceId: String): String? =
         getSecret(CredentialKeys.tingyuServerToken(sourceId))
 
+    /**
+     * Synchronous variant safe to call from an OkHttp interceptor thread
+     * (never the main thread); reads through the same memory cache.
+     */
+    fun getTingyuServerTokenBlocking(sourceId: String): String? =
+        getSecret(CredentialKeys.tingyuServerToken(sourceId))
+
     suspend fun clearTingyuServerToken(sourceId: String) {
-        storage.remove(CredentialKeys.tingyuServerToken(sourceId))
+        removeSecret(CredentialKeys.tingyuServerToken(sourceId))
     }
 
     // ---- AI ---------------------------------------------------------------
@@ -185,16 +196,16 @@ class CredentialStore(
     suspend fun getAiApiKey(): String? = getSecret(CredentialKeys.AI_API_KEY)
 
     suspend fun clearAiApiKey() {
-        storage.remove(CredentialKeys.AI_API_KEY)
+        removeSecret(CredentialKeys.AI_API_KEY)
     }
 
     // ---- Source lifecycle -------------------------------------------------
 
     /** Drops every secret belonging to a source when the source is deleted. */
     suspend fun clearForSource(sourceId: String) {
-        storage.remove(CredentialKeys.webDavPassword(sourceId))
-        storage.remove(CredentialKeys.quarkCookie(sourceId))
-        storage.remove(CredentialKeys.tingyuServerToken(sourceId))
+        removeSecret(CredentialKeys.webDavPassword(sourceId))
+        removeSecret(CredentialKeys.quarkCookie(sourceId))
+        removeSecret(CredentialKeys.tingyuServerToken(sourceId))
     }
 
     /** True when an encrypted value exists for [key] (used by diagnostics). */
@@ -202,20 +213,27 @@ class CredentialStore(
 
     private fun putSecret(key: String, value: String) {
         if (value.isEmpty()) {
-            storage.remove(key)
+            removeSecret(key)
             return
         }
         storage.put(key, cipher.encrypt(value))
+        memoryCache[key] = value
+    }
+
+    private fun removeSecret(key: String) {
+        memoryCache.remove(key)
+        storage.remove(key)
     }
 
     private fun getSecret(key: String): String? {
+        memoryCache[key]?.let { return it }
         val payload = storage.get(key) ?: return null
         return try {
-            cipher.decrypt(payload)
+            cipher.decrypt(payload).also { memoryCache[key] = it }
         } catch (_: Exception) {
             // A blob encrypted with a lost/rotated key is unreadable: drop it
             // rather than crashing playback or sync, so the user can re-enter.
-            storage.remove(key)
+            removeSecret(key)
             null
         }
     }

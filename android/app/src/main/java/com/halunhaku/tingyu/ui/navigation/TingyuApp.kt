@@ -64,6 +64,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.halunhaku.tingyu.di.AppContainer
+import com.halunhaku.tingyu.sources.SourceDuplicateHints
 import com.halunhaku.tingyu.ui.player.NowPlayingScreen
 import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
@@ -318,8 +319,12 @@ fun TingyuApp(container: AppContainer) {
                     container = container,
                     onDismiss = { showQuarkWizard = false },
                     onAdded = { source ->
-                        notifier("已添加夸克网盘「${source.name}」，开始同步")
                         appScope.launch {
+                            val hint = runCatching { container.libraryRepository.getSources() }
+                                .getOrNull()
+                                ?.let { SourceDuplicateHints.hintForAddedSource(source, it) }
+                            val base = "已添加夸克网盘「${source.name}」，开始同步"
+                            notifier(if (hint != null) "$base。$hint" else base)
                             container.sourceCoordinator.syncSource(source.id)
                                 .onSuccess { count -> notifier("「${source.name}」同步完成，共 $count 首") }
                                 .onFailure { notifier("同步失败：${it.message ?: "未知错误"}") }

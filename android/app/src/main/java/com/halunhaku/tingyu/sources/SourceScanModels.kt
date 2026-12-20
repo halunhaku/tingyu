@@ -35,6 +35,10 @@ data class ScannedTrack(
     val lyrics: String? = null,
     /** Remote favourite flag, applied only when the track is first inserted. */
     val isFavorite: Boolean = false,
+    /** Authoritative remote timestamps/counters (null keeps local values). */
+    val dateAdded: String? = null,
+    val playCount: Long? = null,
+    val lastPlayedAt: String? = null,
 )
 
 /**
@@ -73,7 +77,9 @@ fun ScannedTrack.toTrackEntity(sourceId: String, dateAdded: String): TrackEntity
     coverArtUrl = coverArtUrl,
     lyrics = lyrics,
     isFavorite = isFavorite,
-    dateAdded = dateAdded,
+    dateAdded = this.dateAdded?.takeIf { it.isNotBlank() } ?: dateAdded,
+    playCount = playCount ?: 0L,
+    lastPlayedAt = lastPlayedAt,
 )
 
 /** True when the artist is missing or still the library placeholder. */

@@ -10,6 +10,7 @@ import com.halunhaku.tingyu.data.db.PlaylistWithCount
 import com.halunhaku.tingyu.data.db.SYNC_STATUS_NOT_SYNCED
 import com.halunhaku.tingyu.data.db.TingyuDatabase
 import com.halunhaku.tingyu.data.db.TrackEntity
+import com.halunhaku.tingyu.domain.model.SourceKind
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -75,6 +76,22 @@ fun Clock.epochMicros(): Long {
 }
 
 /**
+ * Guard rails for playlist membership mirrored to a `tingyu_server` source.
+ * A server-owned playlist may only contain tracks from that same server
+ * source; otherwise the server silently skips them on write-back and the next
+ * pull would delete those local entries.
+ */
+object PlaylistGuards {
+    const val CROSS_SOURCE_MESSAGE = "该歌单归属软路由服务端，仅支持添加同一服务端的曲目"
+
+    fun validateAddTracks(ownerServerSourceId: String?, tracks: List<TrackEntity>): String? {
+        if (ownerServerSourceId.isNullOrBlank()) return null
+        if (tracks.any { it.sourceId != ownerServerSourceId }) return CROSS_SOURCE_MESSAGE
+        return null
+    }
+}
+
+/**
  * Business-level access to the shared library database. Stage 4 UI and
  * coordinators talk to this instead of the DAOs, so invariants (compacted
  * playlist positions, transactional source deletion, timestamp format) live
@@ -133,7 +150,7 @@ class LibraryRepository(
         val previousLyrics = trackDao.getById(track.id)?.lyrics
         trackDao.upsert(track)
         if (!track.lyrics.isNullOrBlank() && track.lyrics != previousLyrics) {
-            remoteSync?.onLyricsSaved(track.id, track.lyrics)
+            remoteSync?.onLyricsSaved(track.id, track.lyrics, previousLyrics)
         }
     }
 
@@ -160,8 +177,9 @@ class LibraryRepository(
      * false (e.g. pulling lyrics down from the server itself).
      */
     suspend fun updateLyrics(id: String, lyrics: String?, syncRemote: Boolean = true) {
+        val previousLyrics = trackDao.getById(id)?.lyrics
         trackDao.updateLyrics(id, lyrics)
-        if (syncRemote) remoteSync?.onLyricsSaved(id, lyrics)
+        if (syncRemote) remoteSync?.onLyricsSaved(id, lyrics, previousLyrics)
     }
 
     suspend fun updateMetadata(
@@ -221,6 +239,11 @@ class LibraryRepository(
         }
     }
 
+    /** Deletes a remote-mirrored playlist locally without echoing back to the server. */
+    suspend fun deleteRemoteMirrorPlaylist(playlistId: String) {
+        playlistDao.delete(playlistId)
+    }
+
     // ---- Playlists --------------------------------------------------------
 
     fun observePlaylists(): Flow<List<PlaylistWithCount>> = playlistDao.observePlaylistsWithCount()
@@ -269,6 +292,19 @@ class LibraryRepository(
         if (trackIds.isEmpty()) return Result.success(Unit)
         if (playlistDao.getById(playlistId) == null) {
             return Result.failure(NoSuchElementException("歌单不存在：$playlistId"))
+        }
+        val owner = remoteSync?.playlistOwnerSourceId(playlistId)
+        val serverOwner = owner?.takeIf { id ->
+            sourceDao.getById(id)?.let { SourceKind.fromWire(it.kind) == SourceKind.TINGYU_SERVER } == true
+        }
+        if (serverOwner != null) {
+            val tracks = trackIds.map { trackId ->
+                trackDao.getById(trackId)
+                    ?: return Result.failure(NoSuchElementException("曲目不存在：$trackId"))
+            }
+            PlaylistGuards.validateAddTracks(serverOwner, tracks)?.let { message ->
+                return Result.failure(IllegalStateException(message))
+            }
         }
         return try {
             database.withTransaction {

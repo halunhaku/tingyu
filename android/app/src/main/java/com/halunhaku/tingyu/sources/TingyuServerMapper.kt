@@ -9,6 +9,7 @@ import com.halunhaku.tingyu.data.repository.TrackIds
 import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerTrack
 import com.halunhaku.tingyu.domain.model.SourceKind
+import java.security.MessageDigest
 
 /**
  * Maps remote Tingyu Server track rows onto the local scanner's
@@ -21,18 +22,13 @@ object TingyuServerMapper {
 
     fun toScannedTrack(
         track: ServerTrack,
-        serverCoverUrl: (remoteTrackId: String) -> String? = { null },
+        serverCoverUrl: (remoteTrackId: String, version: String) -> String? = { _, _ -> null },
     ): ScannedTrack? {
         val remoteId = track.id.trim()
         if (remoteId.isEmpty()) return null
 
-        val coverPath = track.coverArtPath?.trim().orEmpty()
-        val externalCover = track.coverArtUrl?.trim().orEmpty()
-        val coverUrl = when {
-            coverPath.isNotEmpty() -> serverCoverUrl(remoteId)
-            externalCover.isNotEmpty() -> externalCover
-            else -> null
-        }
+        val coverVersion = coverVersion(track)
+        val coverUrl = coverVersion?.let { version -> serverCoverUrl(remoteId, version) }
 
         return ScannedTrack(
             filePathOrUrl = remoteId,
@@ -53,13 +49,34 @@ object TingyuServerMapper {
             coverArtUrl = coverUrl,
             lyrics = track.lyrics.takeIf { it.isNotBlank() },
             isFavorite = track.isFavorite,
+            dateAdded = normalizeTimestamp(track.dateAdded).takeIf { it.isNotBlank() },
+            playCount = track.playCount.coerceAtLeast(0L),
+            lastPlayedAt = normalizeTimestamp(track.lastPlayedAt).takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * Stable short content version for a track's cover, derived from whichever
+     * cover source the server reports (`cover_art_path` preferred, otherwise
+     * `cover_art_url`). Returns null when the track has no cover at all.
+     */
+    fun coverVersion(track: ServerTrack): String? {
+        val fingerprint = track.coverArtPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: track.coverArtUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return shortStableHash(fingerprint)
+    }
+
+    /** Deterministic short hash used as a cache-busting `?v=` value. */
+    fun shortStableHash(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
     }
 
     /** Maps a full remote listing; rows without an ID are skipped. */
     fun toScannedTracks(
         tracks: List<ServerTrack>,
-        serverCoverUrl: (remoteTrackId: String) -> String? = { null },
+        serverCoverUrl: (remoteTrackId: String, version: String) -> String? = { _, _ -> null },
     ): List<ScannedTrack> = tracks.mapNotNull { toScannedTrack(it, serverCoverUrl) }
 
     // ---- Bidirectional sync mapping ---------------------------------------

@@ -95,6 +95,7 @@ class TingyuServerSync(
     private val repository: LibraryRepository,
     private val credentialStore: CredentialStore,
     httpClient: OkHttpClient,
+    longHttpClient: OkHttpClient = httpClient,
     private val playlistMappings: PlaylistMappingStore = InMemoryPlaylistMappingStore(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val logger: (String, Throwable?) -> Unit = { message, error ->
@@ -102,7 +103,7 @@ class TingyuServerSync(
     },
 ) : RemoteSyncBridge {
 
-    private val clientBase = TingyuServerClient(httpClient)
+    private val clientBase = TingyuServerClient(httpClient, longHttp = longHttpClient)
 
     // ---- Client resolution ------------------------------------------------
 
@@ -308,6 +309,9 @@ class TingyuServerSync(
 
         for ((playlistId, owner) in playlistMappings.owners()) {
             if (owner == source.id && playlistId !in remoteIds) {
+                // The remote playlist was deleted: drop its local mirror and
+                // mapping instead of leaving a ghost playlist behind.
+                repository.deleteRemoteMirrorPlaylist(playlistId)
                 playlistMappings.removeOwner(playlistId)
             }
         }
@@ -323,14 +327,43 @@ class TingyuServerSync(
         }
     }
 
-    override fun onLyricsSaved(trackId: String, lyrics: String?) {
+    override fun playlistOwnerSourceId(playlistId: String): String? =
+        playlistMappings.ownerOf(playlistId)
+
+    override fun onLyricsSaved(trackId: String, lyrics: String?, previousLyrics: String?) {
         val text = lyrics?.takeIf { it.isNotBlank() } ?: return
         launchSilently("歌词回传") {
             val track = repository.getTrack(trackId) ?: return@launchSilently
             val source = repository.getSource(track.sourceId) ?: return@launchSilently
             val remoteId = TingyuServerMapper.toRemoteTrackId(track, source.kind) ?: return@launchSilently
-            clientFor(source).saveTrackLyrics(remoteId, text).getOrThrow()
+            val client = clientFor(source)
+            val result = runCatching {
+                client.saveTrackLyrics(remoteId, text, previousLyrics = previousLyrics).getOrThrow()
+            }
+            val error = result.exceptionOrNull()
+            if (error != null && isLyricsConflict(error)) {
+                logger(
+                    "歌词回传冲突（409 lyrics_conflict）：服务端歌词已被修改，本地修改未覆盖服务端；正在重新拉取服务端歌词",
+                    error,
+                )
+                runCatching { client.getTrackLyrics(remoteId).getOrThrow().lyrics }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { remoteLyrics ->
+                        repository.updateLyrics(trackId, remoteLyrics, syncRemote = false)
+                    }
+                return@launchSilently
+            }
+            result.getOrThrow()
         }
+    }
+
+    private fun isLyricsConflict(error: Throwable): Boolean {
+        val sourceError = error as? SourceOperationException
+        if (sourceError?.code == "lyrics_conflict") return true
+        val message = error.message.orEmpty()
+        return message.contains("lyrics_conflict", ignoreCase = true) ||
+            (message.contains("歌词") && message.contains("冲突"))
     }
 
     override fun onPlaylistRenamed(playlistId: String, newName: String) {

@@ -58,7 +58,7 @@ class TingyuServerClientTest {
     @Test
     fun normalizeBaseUrlTrimsSlashAndRejectsInvalidInputs() {
         assertEquals("http://100.64.0.1:8787", TingyuServerClient.normalizeBaseUrl(" http://100.64.0.1:8787/ "))
-        assertEquals("https://router.example/tingyu", TingyuServerClient.normalizeBaseUrl("https://router.example/tingyu/"))
+        assertEquals("https://router.example", TingyuServerClient.normalizeBaseUrl("https://router.example/"))
         assertEquals("http://host:8787", TingyuServerClient.normalizeBaseUrl("http://host:8787?x=1#frag"))
 
         for (bad in listOf("", "   ", "not a url", "ftp://host/music")) {
@@ -348,10 +348,12 @@ class TingyuServerClientTest {
         assertEquals("Bearer tok en/+", spec.headers["Authorization"])
         assertEquals("src-tingyu_server-1", spec.sourceId)
 
+        val cover = configured.coverUrl(id, "abc123")
         assertEquals(
-            "http://100.64.0.1:8787/api/v1/tracks/src-1%3A%3A%2Fmnt%2Fa%20b.flac/cover?token=tok%20en%2F%2B",
-            configured.coverUrl(id),
+            "http://100.64.0.1:8787/api/v1/tracks/src-1%3A%3A%2Fmnt%2Fa%20b.flac/cover?v=abc123",
+            cover,
         )
+        assertTrue(!cover.contains("token="))
     }
 
     @Test

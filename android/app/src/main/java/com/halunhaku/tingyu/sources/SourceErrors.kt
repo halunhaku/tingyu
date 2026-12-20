@@ -21,6 +21,8 @@ class SourceOperationException(
     val kind: SourceErrorKind,
     message: String,
     cause: Throwable? = null,
+    /** Optional server error code (`{"error":{"code":...}}`) for specific handling. */
+    val code: String? = null,
 ) : Exception(message, cause)
 
 object SourceErrorMessages {
@@ -41,6 +43,10 @@ object SourceErrorMessages {
 
     const val TINGYU_SERVER_BLANK_URL = "请填写听屿服务端地址"
     const val TINGYU_SERVER_INVALID_URL = "服务端地址无效：需要 http:// 或 https:// 开头的完整地址"
+    const val TINGYU_SERVER_HTTPS_REQUIRED =
+        "公网地址请使用 https://，仅局域网或 Tailscale 内网允许 http://"
+    const val TINGYU_SERVER_BASE_PATH_NOT_ALLOWED =
+        "服务端地址只需填写根地址（如 http://100.x.y.z:8787），不要包含 /api/v1 等路径"
     const val TINGYU_SERVER_UNAUTHORIZED = "访问令牌无效或已过期，请检查服务端访问令牌"
     const val TINGYU_SERVER_TOKEN_MISSING = "听屿服务端来源缺少访问令牌，请重新添加来源"
 }

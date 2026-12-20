@@ -54,6 +54,8 @@ class SourceCoordinatorImpl(
     private val coverCache: CoverCache = CoverCache(context),
     private val localSafScanner: LocalSafScanner = LocalSafScanner(context, coverCache),
     private val serverSync: TingyuServerSync? = null,
+    private val playlistMappings: PlaylistMappingStore = InMemoryPlaylistMappingStore(),
+    private val onServerSourcesChanged: () -> Unit = {},
 ) : SourceCoordinator {
 
     private val appContext: Context = context.applicationContext ?: context
@@ -214,6 +216,7 @@ class SourceCoordinatorImpl(
         )
         val stored = repository.addSource(entity)
         credentialStore.saveTingyuServerToken(id, trimmedToken)
+        onServerSourcesChanged()
         stored
     }
 
@@ -409,8 +412,8 @@ class SourceCoordinatorImpl(
                         ),
                     )
                 }.getOrThrow()
-                val scanned = TingyuServerMapper.toScannedTracks(remoteTracks) { remoteId ->
-                    client.coverUrl(remoteId)
+                val scanned = TingyuServerMapper.toScannedTracks(remoteTracks) { remoteId, version ->
+                    client.coverUrl(remoteId, version)
                 }
                 ScanOutcome(tracks = scanned, authoritative = true)
             }
@@ -447,7 +450,7 @@ class SourceCoordinatorImpl(
                 toUpsert.add(scanned.toTrackEntity(sourceId, now))
                 added++
             } else {
-                val merged = mergeTrack(old, scanned, syncRemoteFavorite = isRemoteServer)
+                val merged = TrackMerge.merge(old, scanned, authoritativeRemote = isRemoteServer)
                 if (merged != old) {
                     toUpsert.add(merged)
                     updated++
@@ -467,67 +470,6 @@ class SourceCoordinatorImpl(
         }
         val count = repository.getTracksBySource(sourceId).size
         return MergeCounts(added = added, updated = updated, removed = removed, count = count)
-    }
-
-    /**
-     * Overwrites file facts and fills holes, keeping everything the user owns
-     * (favourite, play stats, lyrics, covers, date added) — the desktop
-     * library.withFileFacts rules.
-     */
-    private fun mergeTrack(
-        existing: TrackEntity,
-        incoming: ScannedTrack,
-        syncRemoteFavorite: Boolean = false,
-    ): TrackEntity {
-        var merged = existing.copy(
-            duration = if (incoming.duration > 0.0) incoming.duration else existing.duration,
-            fileSize = if (incoming.fileSize > 0L) incoming.fileSize else existing.fileSize,
-            fileFormat = incoming.fileFormat.ifBlank { existing.fileFormat },
-            etag = incoming.etag ?: existing.etag,
-            lastModified = incoming.lastModified ?: existing.lastModified,
-            isFavorite = TingyuServerMapper.mergeFavorite(
-                existing = existing.isFavorite,
-                incomingRemote = incoming.isFavorite,
-                isRemoteServerSource = syncRemoteFavorite,
-            ),
-        )
-        if (existing.title.isBlank() && incoming.title.isNotBlank()) {
-            merged = merged.copy(title = incoming.title)
-        }
-        if (isPlaceholderArtist(existing.artist) && !isPlaceholderArtist(incoming.artist)) {
-            merged = merged.copy(artist = incoming.artist)
-        }
-        if (isPlaceholderAlbum(existing.album) && incoming.album.isNotBlank() && !isPlaceholderAlbum(incoming.album)) {
-            merged = merged.copy(album = incoming.album)
-        }
-        if (existing.coverArtPath.isNullOrBlank() && !incoming.coverArtPath.isNullOrBlank()) {
-            merged = merged.copy(coverArtPath = incoming.coverArtPath)
-        }
-        if (existing.coverArtUrl.isNullOrBlank() && !incoming.coverArtUrl.isNullOrBlank()) {
-            merged = merged.copy(coverArtUrl = incoming.coverArtUrl)
-        }
-        if (existing.trackNumber == null && incoming.trackNumber != null) {
-            merged = merged.copy(trackNumber = incoming.trackNumber)
-        }
-        if (existing.discNumber == null && incoming.discNumber != null) {
-            merged = merged.copy(discNumber = incoming.discNumber)
-        }
-        if (existing.year == null && incoming.year != null) {
-            merged = merged.copy(year = incoming.year)
-        }
-        if (existing.genre.isNullOrBlank() && !incoming.genre.isNullOrBlank()) {
-            merged = merged.copy(genre = incoming.genre)
-        }
-        if (existing.bitrate == null && incoming.bitrate != null) {
-            merged = merged.copy(bitrate = incoming.bitrate)
-        }
-        if (existing.sampleRate == null && incoming.sampleRate != null) {
-            merged = merged.copy(sampleRate = incoming.sampleRate)
-        }
-        if (existing.lyrics.isNullOrBlank() && !incoming.lyrics.isNullOrBlank()) {
-            merged = merged.copy(lyrics = incoming.lyrics)
-        }
-        return merged
     }
 
     private fun syncStatusText(outcome: ScanOutcome, counts: MergeCounts): String {
@@ -608,9 +550,21 @@ class SourceCoordinatorImpl(
     // ---- Deletion ---------------------------------------------------------
 
     override suspend fun deleteSource(sourceId: String) {
+        // Remove mirrored playlists and their mappings owned by a deleted
+        // tingyu_server source so no ghost playlists remain locally.
+        for ((playlistId, owner) in playlistMappings.owners()) {
+            if (owner == sourceId) {
+                repository.deleteRemoteMirrorPlaylist(playlistId)
+                playlistMappings.removeOwner(playlistId)
+            }
+        }
+        val source = repository.getSource(sourceId)
         repository.deleteSource(sourceId)
         credentialStore.clearForSource(sourceId)
         quarkClient.invalidateSource(sourceId)
+        if (source != null && SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER) {
+            onServerSourcesChanged()
+        }
     }
 
     // ---- Helpers ----------------------------------------------------------
