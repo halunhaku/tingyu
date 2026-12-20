@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -53,7 +54,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.sources.CoverCache
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
@@ -80,7 +82,19 @@ fun TingyuCoverArt(
 ) {
     val colors = LocalTingyuColors.current
     val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
     val resolvedModel = remember(model, context) { resolveCoverModel(context, model) }
+    val imageRequest = remember(resolvedModel, sizePx, context) {
+        if (resolvedModel == null || (resolvedModel is String && resolvedModel.isBlank())) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(resolvedModel)
+                .size(sizePx, sizePx)
+                .crossfade(false)
+                .build()
+        }
+    }
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
@@ -89,17 +103,13 @@ fun TingyuCoverArt(
             .background(colors.coverPlaceholder),
         contentAlignment = Alignment.Center,
     ) {
-        val isBlank = resolvedModel == null || (resolvedModel is String && resolvedModel.isBlank())
-        if (isBlank) {
-            CoverPlaceholderGlyph(colors.textTertiary)
-        } else {
-            SubcomposeAsyncImage(
-                model = resolvedModel,
+        CoverPlaceholderGlyph(colors.textTertiary)
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                loading = { CoverPlaceholderGlyph(LocalTingyuColors.current.textTertiary) },
-                error = { CoverPlaceholderGlyph(LocalTingyuColors.current.textTertiary) },
             )
         }
     }

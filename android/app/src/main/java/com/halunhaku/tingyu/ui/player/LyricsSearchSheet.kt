@@ -126,7 +126,7 @@ fun LyricsSearchSheet(
             }.getOrNull()
             val isRemoteServer = SourceKind.fromWire(source?.kind.orEmpty()) == SourceKind.TINGYU_SERVER
             val albumQuery = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM }
-            candidates = if (isRemoteServer) {
+            val raw = if (isRemoteServer) {
                 container.sourceCoordinator.searchRemoteLyrics(
                     track = track,
                     includeText = true,
@@ -143,6 +143,7 @@ fun LyricsSearchSheet(
                     durationSec = track.duration.takeIf { it > 0.0 },
                 )
             }
+            candidates = TrackMatchFormat.sortCandidatesPreferQQ(raw)
             loading = false
         } catch (e: CancellationException) {
             throw e
@@ -295,7 +296,11 @@ fun LyricsSearchSheet(
                             contentPadding = PaddingValues(horizontal = TingyuSpace.Space16, vertical = TingyuSpace.Space8),
                             verticalArrangement = Arrangement.spacedBy(TingyuSpace.Space10),
                         ) {
-                            itemsIndexed(list, key = { index, _ -> index }) { _, candidate ->
+                            itemsIndexed(
+                                items = list,
+                                key = { index, item -> "${item.provider}-${item.sourceId}-$index" },
+                                contentType = { _, _ -> "lyric-candidate" },
+                            ) { _, candidate ->
                                 LyricsCandidateCard(
                                     candidate = candidate,
                                     trackDurationSec = track.duration.takeIf { it > 0.0 },
@@ -410,6 +415,28 @@ private fun LyricsCandidateCard(
         else -> colors.warning
     }
     val hasLyrics = candidate.lyrics.isNotBlank()
+    val previewText = remember(candidate.provider, candidate.sourceId, candidate.lyrics) {
+        if (hasLyrics) lyricsPreview(candidate.lyrics) else "该候选暂无歌词，只能作为歌曲信息参考。"
+    }
+    val metaLine = remember(
+        candidate.durationSec,
+        candidate.coverUrl,
+        candidate.isSynced,
+        hasLyrics,
+        trackDurationSec,
+    ) {
+        buildList {
+            if (candidate.durationSec != null && candidate.durationSec > 0.0) {
+                add(TrackMatchFormat.durationWithDeltaLabel(candidate.durationSec, trackDurationSec))
+            }
+            if (!candidate.coverUrl.isNullOrBlank()) {
+                add("有封面")
+            }
+            if (hasLyrics) {
+                add(TrackMatchFormat.lyricsFormatLabel(candidate.isSynced))
+            }
+        }.joinToString(" · ")
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -426,9 +453,9 @@ private fun LyricsCandidateCard(
             )
             Spacer(Modifier.width(TingyuSpace.Space10))
             Column(modifier = Modifier.weight(1f)) {
-                FlowRow(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space6),
-                    verticalArrangement = Arrangement.spacedBy(TingyuSpace.Space4),
                 ) {
                     TingyuBadge(text = TrackMatchFormat.providerLabel(candidate.provider))
                     if (candidate.score > 0 || candidate.durationSec != null) {
@@ -438,25 +465,14 @@ private fun LyricsCandidateCard(
                             container = colors.surfaceSunken,
                         )
                     }
-                    if (candidate.durationSec != null && candidate.durationSec > 0.0) {
-                        TingyuBadge(
-                            text = TrackMatchFormat.durationWithDeltaLabel(candidate.durationSec, trackDurationSec),
-                            tint = if (mismatch) colors.danger else colors.textSecondary,
-                            container = colors.surfaceSunken,
-                        )
-                    }
-                    if (!candidate.coverUrl.isNullOrBlank()) {
-                        TingyuBadge(
-                            text = "有封面",
-                            tint = colors.textSecondary,
-                            container = colors.surfaceSunken,
-                        )
-                    }
-                    if (hasLyrics) {
-                        TingyuBadge(
-                            text = TrackMatchFormat.lyricsFormatLabel(candidate.isSynced),
-                            tint = colors.textSecondary,
-                            container = colors.surfaceSunken,
+                    if (metaLine.isNotEmpty()) {
+                        Text(
+                            text = metaLine,
+                            style = TingyuType.Label,
+                            color = if (mismatch) colors.danger else colors.textTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
@@ -481,7 +497,7 @@ private fun LyricsCandidateCard(
         }
         Spacer(Modifier.height(TingyuSpace.Space6))
         Text(
-            text = if (hasLyrics) lyricsPreview(candidate.lyrics) else "该候选暂无歌词，只能作为歌曲信息参考。",
+            text = previewText,
             style = TingyuType.Small,
             color = colors.textSecondary,
             maxLines = 3,

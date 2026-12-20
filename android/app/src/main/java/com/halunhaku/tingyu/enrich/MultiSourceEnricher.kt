@@ -107,11 +107,11 @@ class MultiSourceEnricher(
         artist: String,
         album: String,
     ): List<ProviderResult> = coroutineScope {
-        val lrclib = async { providers.lrclibSearch(title, artist) }
-        val netease = async { providers.neteaseSearch(title, artist, album) }
         val qq = async { providers.qqSearch(title, artist, album) }
+        val netease = async { providers.neteaseSearch(title, artist, album) }
         val kugou = async { providers.kugouSearch(title, artist, album) }
-        listOf(lrclib.await(), netease.await(), qq.await(), kugou.await())
+        val lrclib = async { providers.lrclibSearch(title, artist) }
+        listOf(qq.await(), netease.await(), kugou.await(), lrclib.await())
     }
 
     /**
@@ -136,9 +136,10 @@ class MultiSourceEnricher(
             }
         }
         val sorted = scored.sortedWith(
-            compareByDescending<LyricsCandidate> { it.isSynced }
+            compareBy<LyricsCandidate> { if (com.halunhaku.tingyu.domain.model.TrackMatchFormat.providerRank(it.provider) == 0) 0 else 1 }
+                .thenByDescending { it.isSynced }
                 .thenByDescending { it.score }
-                .thenBy { it.provider },
+                .thenBy { com.halunhaku.tingyu.domain.model.TrackMatchFormat.providerRank(it.provider) },
         )
         val seen = mutableSetOf<String>()
         val out = mutableListOf<LyricsCandidate>()

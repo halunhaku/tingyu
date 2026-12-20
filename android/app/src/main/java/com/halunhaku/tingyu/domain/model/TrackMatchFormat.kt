@@ -17,6 +17,29 @@ object TrackMatchFormat {
     const val CLOSE_MATCH_SCORE = 180
     const val DURATION_TOLERANCE_SEC = 5.0
 
+    fun providerRank(provider: String): Int = when (provider.trim().lowercase()) {
+        "qqmusic", "qq" -> 0
+        "netease" -> 1
+        "kugou" -> 2
+        "lrclib" -> 3
+        "itunes" -> 4
+        else -> 5
+    }
+
+    /**
+     * Orders match/lyric candidates with QQ Music strictly in the lead tier
+     * (first source), sorted by match score and synced lyrics within each tier.
+     */
+    fun sortCandidatesPreferQQ(candidates: List<LyricsCandidate>): List<LyricsCandidate> {
+        if (candidates.size <= 1) return candidates
+        return candidates.sortedWith(
+            compareBy<LyricsCandidate> { if (providerRank(it.provider) == 0) 0 else 1 }
+                .thenByDescending { it.score }
+                .thenBy { providerRank(it.provider) }
+                .thenByDescending { it.isSynced },
+        )
+    }
+
     fun providerLabel(provider: String): String = when (provider.trim().lowercase()) {
         "kugou" -> "酷狗"
         "qqmusic", "qq" -> "QQ 音乐"

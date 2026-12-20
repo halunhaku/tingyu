@@ -3,6 +3,8 @@ package com.halunhaku.tingyu.ui.player
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -194,7 +196,7 @@ fun TrackMatchOverlay(
                     )
                 }
                 if (seq != searchSeq) return@launch
-                candidates = result
+                candidates = TrackMatchFormat.sortCandidatesPreferQQ(result)
                 loading = false
             } catch (e: CancellationException) {
                 throw e
@@ -344,13 +346,11 @@ fun TrackMatchOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent().changes.forEach { it.consume() }
-                    }
-                }
-            },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
     ) {
         Column(
             modifier = Modifier
@@ -599,6 +599,7 @@ fun TrackMatchOverlay(
                     itemsIndexed(
                         items = candidates,
                         key = { index, candidate -> "${candidate.provider}-${candidate.sourceId}-$index" },
+                        contentType = { _, _ -> "candidate" },
                     ) { index, candidate ->
                         MatchCandidateCard(
                             candidate = candidate,
@@ -709,6 +710,26 @@ private fun MatchCandidateCard(
         else -> colors.warning
     }
     val hasLyrics = candidate.lyrics.isNotBlank()
+    val previewSnippet = remember(candidate.provider, candidate.sourceId, candidate.lyrics) {
+        if (hasLyrics) lyricsPreview(candidate.lyrics, maxLines = 2) else ""
+    }
+    val metaLine = remember(
+        candidate.durationSec,
+        candidate.coverUrl,
+        candidate.isSynced,
+        hasLyrics,
+        track.duration,
+    ) {
+        buildList {
+            if (candidate.durationSec != null && candidate.durationSec > 0.0) {
+                add(TrackMatchFormat.durationWithDeltaLabel(candidate.durationSec, track.duration))
+            }
+            if (!candidate.coverUrl.isNullOrBlank()) {
+                add("有封面")
+            }
+            add(if (hasLyrics) TrackMatchFormat.lyricsFormatLabel(candidate.isSynced) else "暂无歌词")
+        }.joinToString(" · ")
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -748,9 +769,9 @@ private fun MatchCandidateCard(
                     )
                 }
                 Spacer(Modifier.height(TingyuSpace.Space4))
-                FlowRow(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space6),
-                    verticalArrangement = Arrangement.spacedBy(TingyuSpace.Space4),
                 ) {
                     TingyuBadge(text = TrackMatchFormat.providerLabel(candidate.provider))
                     TingyuBadge(
@@ -758,28 +779,13 @@ private fun MatchCandidateCard(
                         tint = matchTint,
                         container = colors.surfaceSunken,
                     )
-                    if (candidate.durationSec != null && candidate.durationSec > 0.0) {
-                        TingyuBadge(
-                            text = TrackMatchFormat.durationWithDeltaLabel(candidate.durationSec, track.duration),
-                            tint = if (mismatch) colors.danger else colors.textSecondary,
-                            container = colors.surfaceSunken,
-                        )
-                    }
-                    if (!candidate.coverUrl.isNullOrBlank()) {
-                        TingyuBadge(
-                            text = "有封面",
-                            tint = colors.textSecondary,
-                            container = colors.surfaceSunken,
-                        )
-                    }
-                    TingyuBadge(
-                        text = if (hasLyrics) {
-                            TrackMatchFormat.lyricsFormatLabel(candidate.isSynced)
-                        } else {
-                            "暂无歌词"
-                        },
-                        tint = if (hasLyrics) colors.textSecondary else colors.textTertiary,
-                        container = colors.surfaceSunken,
+                    Text(
+                        text = metaLine,
+                        style = TingyuType.Label,
+                        color = if (mismatch) colors.danger else colors.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 if (candidate.note.isNotBlank()) {
@@ -794,9 +800,9 @@ private fun MatchCandidateCard(
                 }
             }
         }
-        if (hasLyrics) {
+        if (previewSnippet.isNotEmpty()) {
             Text(
-                text = lyricsPreview(candidate.lyrics, maxLines = 2),
+                text = previewSnippet,
                 style = TingyuType.Small,
                 color = colors.textSecondary,
                 maxLines = 2,
