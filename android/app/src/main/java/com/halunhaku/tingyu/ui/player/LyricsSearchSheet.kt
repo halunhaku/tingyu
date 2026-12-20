@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,9 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
+import com.halunhaku.tingyu.data.db.UNKNOWN_ARTIST
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.domain.model.LyricsCandidate
 import com.halunhaku.tingyu.domain.model.SourceKind
+import com.halunhaku.tingyu.domain.model.TrackMatchFormat
+import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
 import com.halunhaku.tingyu.ui.screens.common.TingyuBadge
@@ -94,10 +100,23 @@ fun LyricsSearchSheet(
     var fetchedToken by remember { mutableIntStateOf(-1) }
     var pasteText by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var queryTitle by remember(track.id) { mutableStateOf(track.title) }
+    var queryArtist by remember(track.id) {
+        mutableStateOf(track.artist.takeUnless { it.isBlank() || it == UNKNOWN_ARTIST }.orEmpty())
+    }
 
     LaunchedEffect(tab, retryToken) {
         if (tab != LyricsSearchTab.SEARCH) return@LaunchedEffect
         if (fetchedToken == retryToken && (candidates != null || error != null)) return@LaunchedEffect
+        val cleanTitle = queryTitle.trim()
+        val cleanArtist = queryArtist.trim()
+        if (cleanTitle.isEmpty()) {
+            fetchedToken = retryToken
+            candidates = emptyList()
+            error = "请先填写歌名后再搜索"
+            loading = false
+            return@LaunchedEffect
+        }
         fetchedToken = retryToken
         loading = true
         error = null
@@ -106,13 +125,21 @@ fun LyricsSearchSheet(
                 container.libraryRepository.getSource(track.sourceId)
             }.getOrNull()
             val isRemoteServer = SourceKind.fromWire(source?.kind.orEmpty()) == SourceKind.TINGYU_SERVER
+            val albumQuery = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM }
             candidates = if (isRemoteServer) {
-                container.sourceCoordinator.searchRemoteLyrics(track, includeText = true).getOrThrow()
+                container.sourceCoordinator.searchRemoteLyrics(
+                    track = track,
+                    includeText = true,
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = albumQuery,
+                    durationMs = track.durationMs,
+                ).getOrThrow()
             } else {
                 container.enrichCoordinator.searchLyrics(
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM },
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = albumQuery,
                     durationSec = track.duration.takeIf { it > 0.0 },
                 )
             }
@@ -159,6 +186,60 @@ fun LyricsSearchSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TingyuSpace.Space20, vertical = TingyuSpace.Space8),
+                horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space8),
+            ) {
+                OutlinedTextField(
+                    value = queryTitle,
+                    onValueChange = {
+                        queryTitle = it
+                        error = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("歌名") },
+                    colors = tingyuFieldColors(),
+                    enabled = !saving,
+                )
+                OutlinedTextField(
+                    value = queryArtist,
+                    onValueChange = {
+                        queryArtist = it
+                        error = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("歌手") },
+                    colors = tingyuFieldColors(),
+                    enabled = !saving,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TingyuSpace.Space20),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space8),
+            ) {
+                Text(
+                    text = "可修改关键词后重新搜索，候选会展示专辑、时长差与来源。",
+                    style = TingyuType.Label,
+                    color = colors.textTertiary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TingyuChipButton(
+                    label = if (loading) "搜索中…" else "重新搜索",
+                    icon = Icons.Filled.Search,
+                    filled = true,
+                    enabled = !loading && !saving,
+                    onClick = { retryToken += 1 },
+                )
+            }
             TingyuSegmentedTabs(
                 tabs = listOf("在线搜索", "手动粘贴"),
                 selectedIndex = tab.ordinal,
@@ -172,7 +253,7 @@ fun LyricsSearchSheet(
                 LyricsSearchTab.SEARCH -> Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 460.dp),
+                        .heightIn(min = 220.dp, max = 400.dp),
                 ) {
                     val currentError = error
                     val list = candidates
@@ -217,7 +298,8 @@ fun LyricsSearchSheet(
                             itemsIndexed(list, key = { index, _ -> index }) { _, candidate ->
                                 LyricsCandidateCard(
                                     candidate = candidate,
-                                    enabled = !saving,
+                                    trackDurationSec = track.duration.takeIf { it > 0.0 },
+                                    enabled = !saving && candidate.lyrics.isNotBlank(),
                                     onApply = {
                                         saving = true
                                         scope.launch {
@@ -309,14 +391,25 @@ private fun TingyuLoadingSpinner() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsCandidateCard(
     candidate: LyricsCandidate,
+    trackDurationSec: Double?,
     enabled: Boolean,
     onApply: () -> Unit,
 ) {
     val colors = LocalTingyuColors.current
     val shape = RoundedCornerShape(TingyuRadii.MD)
+    val mismatch = TrackMatchFormat.isDurationMismatch(candidate.durationSec, trackDurationSec)
+    val matchLabel = TrackMatchFormat.matchLabel(candidate.score, candidate.durationSec, trackDurationSec)
+    val matchTint = when {
+        mismatch -> colors.danger
+        candidate.score >= TrackMatchFormat.HIGH_MATCH_SCORE -> colors.success
+        candidate.score >= TrackMatchFormat.CLOSE_MATCH_SCORE -> colors.accent
+        else -> colors.warning
+    }
+    val hasLyrics = candidate.lyrics.isNotBlank()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -324,44 +417,71 @@ private fun LyricsCandidateCard(
             .border(1.dp, colors.border, shape)
             .padding(TingyuSpace.Space12),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TingyuBadge(text = candidate.provider.ifBlank { "在线歌词" })
-            Spacer(Modifier.width(TingyuSpace.Space8))
-            if (candidate.isSynced) {
-                TingyuBadge(text = "同步歌词", tint = colors.success, container = colors.surfaceSunken)
-            } else {
-                TingyuBadge(text = "纯文本", tint = colors.textSecondary, container = colors.surfaceSunken)
-            }
-            Spacer(Modifier.weight(1f))
-            val durationSec = candidate.durationSec
-            if (durationSec != null && durationSec > 0.0) {
-                Text(
-                    text = formatClock((durationSec * 1000.0).toLong()),
-                    style = TingyuType.Num,
-                    color = colors.textTertiary,
-                )
-            }
-        }
-        Spacer(Modifier.height(TingyuSpace.Space6))
-        Text(
-            text = "${candidate.title.ifBlank { "未知标题" }} — ${candidate.artist.ifBlank { "未知艺术家" }}",
-            style = TingyuType.H3,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (!candidate.album.isNullOrBlank()) {
-            Text(
-                text = candidate.album.orEmpty(),
-                style = TingyuType.Small,
-                color = colors.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Row(modifier = Modifier.fillMaxWidth()) {
+            TingyuCoverArt(
+                model = candidate.coverUrl,
+                size = 48.dp,
+                cornerRadius = TingyuRadii.SM,
+                contentDescription = "${candidate.title.ifBlank { "候选歌词" }} 封面",
             )
+            Spacer(Modifier.width(TingyuSpace.Space10))
+            Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space6),
+                    verticalArrangement = Arrangement.spacedBy(TingyuSpace.Space4),
+                ) {
+                    TingyuBadge(text = TrackMatchFormat.providerLabel(candidate.provider))
+                    if (candidate.score > 0 || candidate.durationSec != null) {
+                        TingyuBadge(
+                            text = matchLabel,
+                            tint = matchTint,
+                            container = colors.surfaceSunken,
+                        )
+                    }
+                    if (candidate.durationSec != null && candidate.durationSec > 0.0) {
+                        TingyuBadge(
+                            text = TrackMatchFormat.durationWithDeltaLabel(candidate.durationSec, trackDurationSec),
+                            tint = if (mismatch) colors.danger else colors.textSecondary,
+                            container = colors.surfaceSunken,
+                        )
+                    }
+                    if (!candidate.coverUrl.isNullOrBlank()) {
+                        TingyuBadge(
+                            text = "有封面",
+                            tint = colors.textSecondary,
+                            container = colors.surfaceSunken,
+                        )
+                    }
+                    if (hasLyrics) {
+                        TingyuBadge(
+                            text = TrackMatchFormat.lyricsFormatLabel(candidate.isSynced),
+                            tint = colors.textSecondary,
+                            container = colors.surfaceSunken,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(TingyuSpace.Space6))
+                Text(
+                    text = "${candidate.title.ifBlank { "未知标题" }} — ${candidate.artist.ifBlank { "未知艺术家" }}",
+                    style = TingyuType.Body,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!candidate.album.isNullOrBlank()) {
+                    Text(
+                        text = candidate.album,
+                        style = TingyuType.Small,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(TingyuSpace.Space6))
         Text(
-            text = lyricsPreview(candidate.lyrics),
+            text = if (hasLyrics) lyricsPreview(candidate.lyrics) else "该候选暂无歌词，只能作为歌曲信息参考。",
             style = TingyuType.Small,
             color = colors.textSecondary,
             maxLines = 3,

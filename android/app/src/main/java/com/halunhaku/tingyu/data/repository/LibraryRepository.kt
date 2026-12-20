@@ -194,6 +194,40 @@ class LibraryRepository(
         coverArtPath: String? = null,
     ) = trackDao.updateMetadata(id, title, artist, album, coverArtUrl, coverArtPath)
 
+    /**
+     * Atomically applies a manual track/lyrics match to a local/WebDAV/Quark
+     * row: one `@Upsert` of the updated row, without echoing to remoteSync
+     * (the caller already wrote to the authoritative store).
+     */
+    suspend fun applyLocalTrackMatch(
+        id: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverArtUrl: String? = null,
+        lyrics: String? = null,
+        applyLyrics: Boolean = false,
+    ): TrackEntity? {
+        val existing = trackDao.getById(id) ?: return null
+        val newTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: existing.title
+        val newArtist = artist?.trim()?.takeIf { it.isNotEmpty() } ?: existing.artist
+        val newAlbum = album?.trim()?.takeIf { it.isNotEmpty() } ?: existing.album
+        val newCover = coverArtUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val newLyrics = lyrics?.removePrefix("﻿")?.trim()?.takeIf { it.isNotEmpty() }
+        val updated = existing.copy(
+            title = newTitle,
+            artist = newArtist,
+            album = newAlbum,
+            coverArtUrl = newCover ?: existing.coverArtUrl,
+            // A chosen match cover replaces any stale local cover file so
+            // TingyuCoverArt (path ?: url) shows the newly selected artwork.
+            coverArtPath = if (newCover != null) null else existing.coverArtPath,
+            lyrics = if (applyLyrics && newLyrics != null) newLyrics else existing.lyrics,
+        )
+        trackDao.upsert(updated)
+        return updated
+    }
+
     suspend fun recordPlay(id: String, playedAt: String = Timestamps.nowUtcMicros(clock)) =
         trackDao.recordPlay(id, playedAt)
 

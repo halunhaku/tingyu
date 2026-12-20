@@ -9,6 +9,8 @@ import com.halunhaku.tingyu.domain.model.EnrichCoordinator
 import com.halunhaku.tingyu.domain.model.EnrichResult
 import com.halunhaku.tingyu.domain.model.LyricsCandidate
 import com.halunhaku.tingyu.domain.model.ParsedLyrics
+import com.halunhaku.tingyu.domain.model.ServerAiEnrichSuggestion
+import com.halunhaku.tingyu.domain.model.TrackAiSuggestion
 import com.halunhaku.tingyu.domain.model.PlaybackController
 import com.halunhaku.tingyu.domain.model.PlaybackError
 import com.halunhaku.tingyu.domain.model.PlaybackState
@@ -317,6 +319,10 @@ class PlaceholderSourceCoordinator(
     override suspend fun enrichRemoteTrackAi(track: TrackEntity): Result<TrackEntity> =
         notImplemented("enrichRemoteTrackAi")
 
+    override suspend fun previewRemoteAiSuggestion(
+        track: TrackEntity,
+    ): Result<ServerAiEnrichSuggestion> = notImplemented("previewRemoteAiSuggestion")
+
     override suspend fun updateRemoteTrack(
         track: TrackEntity,
         title: String?,
@@ -328,8 +334,22 @@ class PlaceholderSourceCoordinator(
     override suspend fun searchRemoteLyrics(
         track: TrackEntity,
         includeText: Boolean,
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long,
     ): Result<List<com.halunhaku.tingyu.domain.model.LyricsCandidate>> =
         Result.success(emptyList())
+
+    override suspend fun applyTrackMatch(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+        coverUrl: String?,
+        lyrics: String?,
+        applyLyrics: Boolean,
+    ): Result<TrackEntity> = notImplemented("applyTrackMatch")
 
     override suspend fun fetchRemoteLyrics(track: TrackEntity): Result<String?> =
         Result.success(null)
@@ -380,4 +400,7 @@ class PlaceholderEnrichCoordinator(
 
     override suspend fun enrichWithAi(track: TrackEntity): Result<EnrichResult> =
         Result.failure(NotImplementedError("enrichWithAi 将在阶段 4 实现"))
+
+    override suspend fun previewAiSuggestion(track: TrackEntity): Result<TrackAiSuggestion> =
+        Result.failure(NotImplementedError("previewAiSuggestion 将在阶段 4 实现"))
 }

@@ -65,6 +65,7 @@ internal class LyricsProviders(
                         durationSec = hit.double("duration").takeIf { it > 0 },
                         lyrics = text,
                         isSynced = synced.isNotEmpty(),
+                        sourceId = hit.long("id").takeIf { it > 0L }?.toString().orEmpty(),
                     ),
                 )
             }
@@ -111,6 +112,7 @@ internal class LyricsProviders(
                 durationSec = hit.double("duration").takeIf { it > 0 },
                 lyrics = text,
                 isSynced = synced.isNotEmpty(),
+                sourceId = hit.long("id").takeIf { it > 0L }?.toString().orEmpty(),
             )
             ProviderResult(ok = true, candidates = listOf(candidate))
         } catch (e: CancellationException) {
@@ -161,15 +163,18 @@ internal class LyricsProviders(
                 }
                 if (lyrics.isEmpty()) continue
                 val durationMs = song.double("duration")
+                val albumObject = song.obj("album")
                 out.add(
                     LyricsCandidate(
                         provider = PROVIDER_NETEASE,
                         title = songTitle,
                         artist = firstArtist(song, "artists"),
-                        album = song.obj("album")?.string("name")?.ifBlank { null },
+                        album = albumObject?.string("name")?.ifBlank { null },
                         durationSec = (durationMs / 1000.0).takeIf { it > 0 },
                         lyrics = lyrics,
                         isSynced = MetadataText.hasTimeTag(lyrics),
+                        coverUrl = normalizeNeteaseCover(albumObject?.string("picUrl").orEmpty()),
+                        sourceId = id.toString(),
                     ),
                 )
             }
@@ -225,6 +230,7 @@ internal class LyricsProviders(
                     ""
                 }
                 if (lyrics.isEmpty()) continue
+                val albumMid = song.string("albummid")
                 out.add(
                     LyricsCandidate(
                         provider = PROVIDER_QQ,
@@ -234,6 +240,12 @@ internal class LyricsProviders(
                         durationSec = song.double("interval").takeIf { it > 0 },
                         lyrics = lyrics,
                         isSynced = MetadataText.hasTimeTag(lyrics),
+                        coverUrl = if (albumMid.isNotEmpty()) {
+                            "https://y.gtimg.cn/music/photo_new/T002R800x800M000$albumMid.jpg"
+                        } else {
+                            null
+                        },
+                        sourceId = mid,
                     ),
                 )
             }
@@ -307,6 +319,7 @@ internal class LyricsProviders(
                         durationSec = (hit.durationMs / 1000.0).takeIf { it > 0 },
                         lyrics = lyrics,
                         isSynced = MetadataText.hasTimeTag(lyrics),
+                        sourceId = hit.id,
                     ),
                 )
             }
@@ -475,6 +488,13 @@ internal class LyricsProviders(
             if (name.isNotEmpty()) return name
         }
         return ""
+    }
+
+    private fun normalizeNeteaseCover(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val secure = clean.replaceFirst("http://", "https://")
+        return if (secure.contains('?')) "$secure&param=800y800" else "$secure?param=800y800"
     }
 
     companion object {

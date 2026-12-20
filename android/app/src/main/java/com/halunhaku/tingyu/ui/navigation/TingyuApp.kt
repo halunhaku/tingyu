@@ -63,12 +63,15 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.sources.SourceDuplicateHints
 import com.halunhaku.tingyu.ui.player.NowPlayingScreen
+import com.halunhaku.tingyu.ui.player.TrackMatchOverlay
 import com.halunhaku.tingyu.ui.screens.common.LocalQuarkWizardOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuAppScope
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuServerManagerOpener
+import com.halunhaku.tingyu.ui.screens.common.LocalTrackMatchOpener
 import com.halunhaku.tingyu.ui.screens.common.LocalTingyuSnackbar
 import com.halunhaku.tingyu.ui.screens.common.PlaybackErrorBar
 import com.halunhaku.tingyu.ui.screens.common.rememberNotifier
@@ -162,8 +165,10 @@ fun TingyuApp(container: AppContainer) {
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showQuarkWizard by rememberSaveable { mutableStateOf(false) }
     var managerSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var matchTrack by remember { mutableStateOf<TrackEntity?>(null) }
     val openQuarkWizard = remember { { showQuarkWizard = true } }
     val openServerManager = remember { { sourceId: String -> managerSourceId = sourceId } }
+    val openTrackMatch = remember { { track: TrackEntity -> matchTrack = track } }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -182,9 +187,11 @@ fun TingyuApp(container: AppContainer) {
         LocalTingyuAppScope provides appScope,
         LocalQuarkWizardOpener provides openQuarkWizard,
         LocalTingyuServerManagerOpener provides openServerManager,
+        LocalTrackMatchOpener provides openTrackMatch,
     ) {
         val notifier = rememberNotifier()
-        val hasFullScreenOverlay = showQuarkWizard || managerSourceId != null || (showNowPlaying && hasTrack)
+        val hasFullScreenOverlay =
+            showQuarkWizard || managerSourceId != null || matchTrack != null || (showNowPlaying && hasTrack)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -341,6 +348,17 @@ fun TingyuApp(container: AppContainer) {
                     container = container,
                     localSourceId = activeManagerSourceId,
                     onDismiss = { managerSourceId = null },
+                )
+            }
+
+            // Full-screen track & lyrics match workbench (desktop MatchDialog
+            // parity). Same root overlay so gesture bars / IME never clip it.
+            val activeMatchTrack = matchTrack
+            if (activeMatchTrack != null) {
+                TrackMatchOverlay(
+                    container = container,
+                    track = activeMatchTrack,
+                    onDismiss = { matchTrack = null },
                 )
             }
         }

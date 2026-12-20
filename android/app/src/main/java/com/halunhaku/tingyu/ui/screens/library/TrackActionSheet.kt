@@ -55,6 +55,7 @@ import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.screens.common.EditRemoteTrackDialog
 import com.halunhaku.tingyu.ui.screens.common.PlaylistPickerPanel
 import com.halunhaku.tingyu.ui.screens.common.TingyuActionRow
+import com.halunhaku.tingyu.ui.screens.common.LocalTrackMatchOpener
 import com.halunhaku.tingyu.ui.screens.common.TingyuIconButton
 import com.halunhaku.tingyu.ui.screens.common.applyEnrichResult
 import com.halunhaku.tingyu.ui.screens.common.formatBytes
@@ -87,6 +88,7 @@ fun TrackActionSheet(
     val repository = container.libraryRepository
     val scope = rememberCoroutineScope()
     val notifier = rememberNotifier()
+    val openTrackMatch = LocalTrackMatchOpener.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val trackFlow = remember(repository, track.id) { repository.observeTrack(track.id) }
@@ -215,6 +217,18 @@ fun TrackActionSheet(
                     }
                 }
 
+                TingyuActionRow(
+                    icon = Icons.Filled.TravelExplore,
+                    label = "匹配歌曲与歌词",
+                    supportingText = "搜索候选歌曲、预览歌词并手动写回标题 / 歌手 / 专辑 / 封面",
+                    tint = colors.accent,
+                    labelColor = colors.accent,
+                    enabled = !busy,
+                    onClick = {
+                        openTrackMatch(current)
+                        onDismiss()
+                    },
+                )
                 TingyuActionRow(
                     icon = if (current.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     label = if (current.isFavorite) "取消收藏" else "加入收藏",

@@ -125,6 +125,12 @@ interface SourceCoordinator : StreamResolver {
     /** `POST /tracks/{id}/enrich/ai` then refreshes the local Room row. */
     suspend fun enrichRemoteTrackAi(track: TrackEntity): Result<TrackEntity>
 
+    /**
+     * `POST /tracks/{id}/enrich/ai` with `{"apply":false}`: returns the AI's
+     * title/artist/album suggestion without writing the server library.
+     */
+    suspend fun previewRemoteAiSuggestion(track: TrackEntity): Result<ServerAiEnrichSuggestion>
+
     /** `PATCH /tracks/{id}` manual metadata edit, then updates the local row. */
     suspend fun updateRemoteTrack(
         track: TrackEntity,
@@ -134,11 +140,34 @@ interface SourceCoordinator : StreamResolver {
         coverArtUrl: String? = null,
     ): Result<TrackEntity>
 
-    /** `GET /lyrics/search` multi-source lyric candidates from the server. */
+    /**
+     * `GET /lyrics/search` multi-source lyric candidates from the server.
+     * [title]/[artist]/[album]/[durationMs] default to the track's fields but
+     * can be overridden with the user-edited search keywords.
+     */
     suspend fun searchRemoteLyrics(
         track: TrackEntity,
         includeText: Boolean = false,
+        title: String = track.title,
+        artist: String = track.artist,
+        album: String? = track.album,
+        durationMs: Long = track.durationMs,
     ): Result<List<LyricsCandidate>>
+
+    /**
+     * Writes a manual track/lyrics match back to the authoritative store:
+     * remote `tingyu_server` rows use PATCH + PUT lyrics and refresh Room from
+     * the returned Track; local/WebDAV/Quark rows update Room directly.
+     */
+    suspend fun applyTrackMatch(
+        track: TrackEntity,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverUrl: String? = null,
+        lyrics: String? = null,
+        applyLyrics: Boolean = false,
+    ): Result<TrackEntity>
 
     /**
      * Pulls lyrics from the remote Tingyu Server for a track whose local

@@ -6,6 +6,9 @@ import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import com.halunhaku.tingyu.data.db.UNKNOWN_ARTIST
 import com.halunhaku.tingyu.data.repository.Timestamps
 import com.halunhaku.tingyu.data.repository.TrackIds
+import com.halunhaku.tingyu.domain.enrich.LrcParser
+import com.halunhaku.tingyu.domain.model.LyricsCandidate
+import com.halunhaku.tingyu.domain.model.ServerLyricsCandidate
 import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerTrack
 import com.halunhaku.tingyu.domain.model.SourceKind
@@ -85,6 +88,29 @@ object TingyuServerMapper {
         val scanned = toScannedTrack(remote, serverCoverUrl) ?: return local
         val merged = TrackMerge.merge(local, scanned, authoritativeRemote = true)
         return if (remote.lyrics.isNotBlank()) merged.copy(lyrics = remote.lyrics) else merged
+    }
+
+    /**
+     * Maps one `GET /api/v1/lyrics/search` candidate keeping every field the
+     * desktop MatchDialog shows (album, cover, duration, score, note, text,
+     * source id). Empty lyrics are preserved as candidates so the user can
+     * still adopt the song metadata or pick another hit.
+     */
+    fun toLyricsCandidate(remote: ServerLyricsCandidate): LyricsCandidate {
+        val text = remote.text.trim()
+        return LyricsCandidate(
+            provider = remote.provider.trim().ifBlank { "tingyu" },
+            title = remote.title,
+            artist = remote.artist,
+            album = remote.album.trim().takeIf { it.isNotEmpty() && it != UNKNOWN_ALBUM },
+            durationSec = remote.durationMs.takeIf { it > 0L }?.let { it / 1000.0 },
+            lyrics = text,
+            isSynced = text.isNotEmpty() && LrcParser.parse(text).synced.isNotEmpty(),
+            coverUrl = remote.coverUrl.trim().takeIf { it.isNotEmpty() },
+            score = remote.score,
+            sourceId = remote.sourceId,
+            note = remote.note,
+        )
     }
 
     /** Maps a full remote listing; rows without an ID are skipped. */

@@ -9,6 +9,7 @@ import com.halunhaku.tingyu.domain.model.EnrichCoordinator
 import com.halunhaku.tingyu.domain.model.EnrichResult
 import com.halunhaku.tingyu.domain.model.LyricsCandidate
 import com.halunhaku.tingyu.domain.model.ParsedLyrics
+import com.halunhaku.tingyu.domain.model.TrackAiSuggestion
 import com.halunhaku.tingyu.sources.TitleParser
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -125,9 +126,18 @@ class MultiSourceEnricher(
         durationSec: Double?,
     ): List<LyricsCandidate> {
         if (candidates.isEmpty()) return emptyList()
-        val sorted = candidates.sortedWith(
+        val scored = candidates.map { candidate ->
+            if (candidate.score != 0) {
+                candidate
+            } else {
+                candidate.copy(
+                    score = scoreCandidate(candidate, title, artist, album, durationSec).coerceAtLeast(0),
+                )
+            }
+        }
+        val sorted = scored.sortedWith(
             compareByDescending<LyricsCandidate> { it.isSynced }
-                .thenByDescending { scoreCandidate(it, title, artist, album, durationSec) }
+                .thenByDescending { it.score }
                 .thenBy { it.provider },
         )
         val seen = mutableSetOf<String>()
@@ -378,74 +388,31 @@ class MultiSourceEnricher(
 
     // ---- AI enrichment ----------------------------------------------------
 
+    override suspend fun previewAiSuggestion(track: TrackEntity): Result<TrackAiSuggestion> =
+        try {
+            val current = store.getTrack(track.id) ?: track
+            requestAiRecognition(current).map { recognition ->
+                TrackAiSuggestion(
+                    title = recognition.title.orEmpty(),
+                    artist = recognition.artist.orEmpty(),
+                    album = recognition.album.orEmpty(),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(if (e is EnrichException) e else EnrichException(e.message ?: "AI 识别失败，请稍后重试", e))
+        }
+
     override suspend fun enrichWithAi(track: TrackEntity): Result<EnrichResult> {
         return try {
-            val apiKey = credentialStore.getAiApiKey()?.trim().orEmpty()
-            if (apiKey.isEmpty()) {
-                return Result.failure(EnrichException("未配置 AI API 密钥，请先在设置中填写"))
-            }
-            val snapshot = settingsStore.snapshot()
-            val baseUrl = snapshot.aiConfig.baseUrl.trim().trimEnd('/')
-            val model = snapshot.aiConfig.model.trim()
-            if (baseUrl.isEmpty() || model.isEmpty()) {
-                return Result.failure(EnrichException("请先在设置中配置 AI 接口地址与模型名称"))
-            }
-            val endpoint = "$baseUrl/chat/completions"
             val current = store.getTrack(track.id) ?: track
-
-            val payload = buildJsonObject {
-                put("model", model)
-                put("temperature", 0.1)
-                putJsonArray("messages") {
-                    add(
-                        buildJsonObject {
-                            put("role", "system")
-                            put("content", AI_SYSTEM_PROMPT)
-                        },
-                    )
-                    add(
-                        buildJsonObject {
-                            put("role", "user")
-                            put(
-                                "content",
-                                "请识别这首歌曲的元数据：\n文件名：${current.title}\n" +
-                                    "当前歌手：${current.artist}\n当前专辑：${current.album}",
-                            )
-                        },
-                    )
-                }
-            }.toString()
-
-            val response = try {
-                httpClient.postJson(endpoint, payload, mapOf("Authorization" to "Bearer $apiKey"))
-            } catch (e: EnrichException) {
-                return Result.failure(e)
-            }
-
-            when (response.status) {
-                401, 403 -> return Result.failure(EnrichException("AI 认证失败，请检查 API 密钥和模型权限"))
-                404 -> return Result.failure(EnrichException("AI 接口或模型不存在，请检查接口地址和模型名称"))
-                429 -> return Result.failure(EnrichException("AI 服务限流或额度不足，请稍后重试"))
-            }
-            if (!response.isSuccess) {
-                return Result.failure(EnrichException("AI 服务返回错误（HTTP ${response.status}），请稍后重试"))
-            }
-
-            val root = response.json() as? JsonObject
-                ?: return Result.failure(EnrichException("AI 返回的内容无法解析，请重试"))
-            val content = (root.arr("choices")?.firstOrNull() as? JsonObject)
-                ?.obj("message")?.string("content").orEmpty()
-            if (content.isBlank()) {
-                return Result.failure(EnrichException("AI 返回了空内容，请重试"))
-            }
-            val aiObject = extractJsonObject(content)
-                ?: return Result.failure(EnrichException("AI 返回的内容无法解析，请重试"))
-
-            val newTitle = aiObject.string("title").trim().takeIf { it.isNotEmpty() }
-            val newArtist = aiObject.string("artist").trim().takeIf { it.isNotEmpty() }
-            val newAlbum = aiObject.string("album").trim().takeIf { it.isNotEmpty() }
-            val newYear = aiObject["year"].longOrNull()?.toInt()?.takeIf { it in 1000..2999 }
-            val newGenre = aiObject.string("genre").trim().takeIf { it.isNotEmpty() }
+            val recognition = requestAiRecognition(current).getOrElse { return Result.failure(it) }
+            val newTitle = recognition.title
+            val newArtist = recognition.artist
+            val newAlbum = recognition.album
+            val newYear = recognition.year
+            val newGenre = recognition.genre
 
             if (newTitle == null && newArtist == null && newAlbum == null && newYear == null && newGenre == null) {
                 return Result.failure(EnrichException("AI 没有返回可用的歌曲信息，请重试"))
@@ -472,8 +439,89 @@ class MultiSourceEnricher(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(EnrichException(e.message ?: "AI 识别失败，请稍后重试", e))
+            Result.failure(if (e is EnrichException) e else EnrichException(e.message ?: "AI 识别失败，请稍后重试", e))
         }
+    }
+
+    private data class AiRecognition(
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val year: Int?,
+        val genre: String?,
+    )
+
+    private suspend fun requestAiRecognition(current: TrackEntity): Result<AiRecognition> {
+        val apiKey = credentialStore.getAiApiKey()?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+            return Result.failure(EnrichException("未配置 AI API 密钥，请先在设置中填写"))
+        }
+        val snapshot = settingsStore.snapshot()
+        val baseUrl = snapshot.aiConfig.baseUrl.trim().trimEnd('/')
+        val model = snapshot.aiConfig.model.trim()
+        if (baseUrl.isEmpty() || model.isEmpty()) {
+            return Result.failure(EnrichException("请先在设置中配置 AI 接口地址与模型名称"))
+        }
+        val endpoint = "$baseUrl/chat/completions"
+
+        val payload = buildJsonObject {
+            put("model", model)
+            put("temperature", 0.1)
+            putJsonArray("messages") {
+                add(
+                    buildJsonObject {
+                        put("role", "system")
+                        put("content", AI_SYSTEM_PROMPT)
+                    },
+                )
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        put(
+                            "content",
+                            "请识别这首歌曲的元数据：\n文件名：${current.title}\n" +
+                                "当前歌手：${current.artist}\n当前专辑：${current.album}",
+                        )
+                    },
+                )
+            }
+        }.toString()
+
+        val response = try {
+            httpClient.postJson(endpoint, payload, mapOf("Authorization" to "Bearer $apiKey"))
+        } catch (e: EnrichException) {
+            return Result.failure(e)
+        }
+
+        when (response.status) {
+            401, 403 -> return Result.failure(EnrichException("AI 认证失败，请检查 API 密钥和模型权限"))
+            404 -> return Result.failure(EnrichException("AI 接口或模型不存在，请检查接口地址和模型名称"))
+            429 -> return Result.failure(EnrichException("AI 服务限流或额度不足，请稍后重试"))
+        }
+        if (!response.isSuccess) {
+            return Result.failure(EnrichException("AI 服务返回错误（HTTP ${response.status}），请稍后重试"))
+        }
+
+        val root = response.json() as? JsonObject
+            ?: return Result.failure(EnrichException("AI 返回的内容无法解析，请重试"))
+        val content = (root.arr("choices")?.firstOrNull() as? JsonObject)
+            ?.obj("message")?.string("content").orEmpty()
+        if (content.isBlank()) {
+            return Result.failure(EnrichException("AI 返回了空内容，请重试"))
+        }
+        val aiObject = extractJsonObject(content)
+            ?: return Result.failure(EnrichException("AI 返回的内容无法解析，请重试"))
+
+        val newTitle = aiObject.string("title").trim().takeIf { it.isNotEmpty() }
+        val newArtist = aiObject.string("artist").trim().takeIf { it.isNotEmpty() }
+        val newAlbum = aiObject.string("album").trim().takeIf { it.isNotEmpty() }
+        val newYear = aiObject["year"].longOrNull()?.toInt()?.takeIf { it in 1000..2999 }
+        val newGenre = aiObject.string("genre").trim().takeIf { it.isNotEmpty() }
+
+        if (newTitle == null && newArtist == null && newAlbum == null && newYear == null && newGenre == null) {
+            return Result.failure(EnrichException("AI 没有返回可用的歌曲信息，请重试"))
+        }
+        return Result.success(AiRecognition(newTitle, newArtist, newAlbum, newYear, newGenre))
     }
 
     /** Pulls the JSON object out of a model reply that may wrap it in a code fence. */

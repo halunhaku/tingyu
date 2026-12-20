@@ -169,6 +169,108 @@ class MultiSourceEnricherTest {
     }
 
     @Test
+    fun searchLyricsReturnsCoverDurationScoreAndSourceId() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = (request.path ?: "").substringBefore('?')
+                return when (path) {
+                    "/lrclib/search" -> MockResponse().setResponseCode(200).setBody("[]")
+                    "/qq/search" -> MockResponse().setResponseCode(200).setBody(
+                        """{"data":{"song":{"list":[{"songmid":"0039Mn","songname":"晴天",""" +
+                            """"albummid":"002g","albumname":"叶惠美","interval":269,""" +
+                            """"singer":[{"name":"周杰伦"}]}]}}}""",
+                    )
+                    "/qq/lyric" -> MockResponse().setResponseCode(200).setBody(
+                        """{"code":0,"lyric":"[00:00.00]晴天\n[00:05.00]第二行"}""",
+                    )
+                    "/netease/search" -> MockResponse().setResponseCode(200).setBody(
+                        """{"result":{"songs":[{"id":7,"name":"晴天","duration":269000,""" +
+                            """"artists":[{"name":"周杰伦"}],""" +
+                            """"album":{"name":"叶惠美","picUrl":"http://p1.music.126.net/a.jpg"}}]}}""",
+                    )
+                    "/netease/lyric" -> MockResponse().setResponseCode(200).setBody(
+                        """{"lrc":{"lyric":"晴天歌词"}}""",
+                    )
+                    "/kugou/search" -> MockResponse().setResponseCode(500)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val enricher = MultiSourceEnricher(
+                http = testClient(),
+                store = FakeStore(),
+                settingsStore = newSettingsStore(scope),
+                credentialStore = CredentialStore(InMemoryStorage(), FakeCipher()),
+                endpoints = endpoints(base),
+            )
+            val candidates = enricher.searchLyrics("晴天", "周杰伦", "叶惠美", 269.0)
+            assertEquals(2, candidates.size)
+
+            val qq = candidates.single { it.provider == "qqmusic" }
+            assertEquals("叶惠美", qq.album)
+            assertEquals("0039Mn", qq.sourceId)
+            assertEquals(269.0, qq.durationSec!!, 0.001)
+            assertTrue(qq.coverUrl!!.contains("T002R800x800M000002g"))
+            assertTrue(qq.isSynced)
+            assertEquals(230, qq.score)
+
+            val netease = candidates.single { it.provider == "netease" }
+            assertEquals("叶惠美", netease.album)
+            assertEquals("7", netease.sourceId)
+            assertEquals(269.0, netease.durationSec!!, 0.001)
+            assertEquals("https://p1.music.126.net/a.jpg?param=800y800", netease.coverUrl)
+            assertFalse(netease.isSynced)
+            assertEquals(230, netease.score)
+        } finally {
+            server.shutdown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun previewAiSuggestionDoesNotWriteToStore() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody(
+                    """{"choices":[{"message":{"content":"{\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\"}"}}]}""",
+                )
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val settings = newSettingsStore(scope)
+            settings.setAiConfig(AiConfig(enabled = true, baseUrl = "$base/v1", model = "deepseek-chat"))
+            val credentials = CredentialStore(InMemoryStorage(), FakeCipher())
+            credentials.saveAiApiKey("sk-test")
+            val original = track(artist = "未知艺术家", album = "未知专辑")
+            val store = FakeStore(listOf(original))
+            val enricher = MultiSourceEnricher(
+                http = testClient(),
+                store = store,
+                settingsStore = settings,
+                credentialStore = credentials,
+            )
+
+            val suggestion = enricher.previewAiSuggestion(original).getOrThrow()
+            assertEquals("晴天", suggestion.title)
+            assertEquals("周杰伦", suggestion.artist)
+            assertEquals("叶惠美", suggestion.album)
+            // Preview never mutates the library row.
+            assertEquals(original, store.tracks.getValue(original.id))
+        } finally {
+            server.shutdown()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun enrichTrackFillsCoverAlbumAndLyrics() = runTest {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {

@@ -9,8 +9,8 @@ import com.halunhaku.tingyu.data.prefs.CredentialStore
 import com.halunhaku.tingyu.data.repository.LibraryRepository
 import com.halunhaku.tingyu.data.repository.Timestamps
 import com.halunhaku.tingyu.data.repository.epochMicros
-import com.halunhaku.tingyu.domain.enrich.LrcParser
 import com.halunhaku.tingyu.domain.model.LyricsCandidate
+import com.halunhaku.tingyu.domain.model.ServerAiEnrichSuggestion
 import com.halunhaku.tingyu.domain.model.QuarkFolderEntry
 import com.halunhaku.tingyu.domain.model.QuarkQrPollResult
 import com.halunhaku.tingyu.domain.model.QuarkQrSession
@@ -276,6 +276,17 @@ class SourceCoordinatorImpl(
         updated
     }
 
+    override suspend fun previewRemoteAiSuggestion(track: TrackEntity): Result<ServerAiEnrichSuggestion> = sourceResult {
+        val (_, client, remoteId) = remoteTrackContext(track)
+        val response = client.enrichTrackAi(remoteId, apply = false).getOrThrow()
+        val suggestion = response.suggestion
+            ?: throw SourceOperationException(SourceErrorKind.OTHER, "AI 没有返回可用的歌曲信息")
+        if (suggestion.title.isBlank() && suggestion.artist.isBlank() && suggestion.album.isBlank()) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "AI 没有返回可用的歌曲信息")
+        }
+        suggestion
+    }
+
     override suspend fun updateRemoteTrack(
         track: TrackEntity,
         title: String?,
@@ -295,27 +306,61 @@ class SourceCoordinatorImpl(
     override suspend fun searchRemoteLyrics(
         track: TrackEntity,
         includeText: Boolean,
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long,
     ): Result<List<LyricsCandidate>> = sourceResult {
         val (_, client, _) = remoteTrackContext(track)
+        val queryAlbum = album
+            ?.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM }
+            ?.trim()
+            .orEmpty()
         val response = client.searchLyrics(
-            title = track.title,
-            artist = track.artist,
-            album = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM }.orEmpty(),
-            durationMs = track.durationMs,
+            title = title.trim(),
+            artist = artist.trim(),
+            album = queryAlbum,
+            durationMs = durationMs,
             includeText = includeText,
         ).getOrThrow()
-        response.items.mapNotNull { candidate ->
-            val text = candidate.text.trim()
-            if (text.isEmpty()) return@mapNotNull null
-            LyricsCandidate(
-                provider = candidate.provider.ifBlank { "听屿服务端" },
-                title = candidate.title,
-                artist = candidate.artist,
-                album = candidate.album.takeIf { it.isNotBlank() },
-                durationSec = candidate.durationMs.takeIf { it > 0L }?.let { it / 1000.0 },
-                lyrics = text,
-                isSynced = LrcParser.parse(text).synced.isNotEmpty(),
+        response.items.map(TingyuServerMapper::toLyricsCandidate)
+    }
+
+    override suspend fun applyTrackMatch(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+        coverUrl: String?,
+        lyrics: String?,
+        applyLyrics: Boolean,
+    ): Result<TrackEntity> = sourceResult {
+        val source = repository.getSource(track.sourceId)
+        val kind = source?.let { SourceKind.fromWire(it.kind) }
+        if (kind == SourceKind.TINGYU_SERVER) {
+            val (_, client, remoteId) = remoteTrackContext(track)
+            TingyuServerTrackMatchWriter.apply(
+                client = client,
+                track = track,
+                remoteId = remoteId,
+                title = title,
+                artist = artist,
+                album = album,
+                coverUrl = coverUrl,
+                lyrics = lyrics,
+                applyLyrics = applyLyrics,
+                persist = { updated -> repository.upsertTracks(listOf(updated)) },
             )
+        } else {
+            repository.applyLocalTrackMatch(
+                id = track.id,
+                title = title,
+                artist = artist,
+                album = album,
+                coverArtUrl = coverUrl,
+                lyrics = lyrics,
+                applyLyrics = applyLyrics,
+            ) ?: throw SourceOperationException(SourceErrorKind.NOT_FOUND, "曲目不存在：${track.id}")
         }
     }
 

@@ -110,6 +110,12 @@ val LocalQuarkWizardOpener = staticCompositionLocalOf<() -> Unit> { {} }
  */
 val LocalTingyuServerManagerOpener = staticCompositionLocalOf<(String) -> Unit> { {} }
 
+/**
+ * Opens the full-screen "匹配歌曲与歌词" workbench at the app root for a
+ * track (desktop MatchDialog parity, safe from MIUI gesture bars / IME).
+ */
+val LocalTrackMatchOpener = staticCompositionLocalOf<(TrackEntity) -> Unit> { {} }
+
 @Composable
 fun rememberNotifier(): (String) -> Unit {
     val scope = LocalTingyuAppScope.current

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -105,6 +106,7 @@ import com.halunhaku.tingyu.domain.model.RepeatMode
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.screens.common.EditRemoteTrackDialog
+import com.halunhaku.tingyu.ui.screens.common.LocalTrackMatchOpener
 import com.halunhaku.tingyu.ui.screens.common.PlaybackErrorBar
 import com.halunhaku.tingyu.ui.screens.common.PlaylistPickerPanel
 import com.halunhaku.tingyu.ui.screens.common.TingyuBadge
@@ -141,6 +143,7 @@ fun NowPlayingScreen(
     val playback by controller.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val notifier = rememberNotifier()
+    val openTrackMatch = LocalTrackMatchOpener.current
     val onDismissState = rememberUpdatedState(onDismiss)
 
     val snapshotTrack = playback.currentTrack
@@ -303,6 +306,12 @@ fun NowPlayingScreen(
                     onClick = { showLyrics = !showLyrics },
                     tint = if (showLyrics) colors.accent else colors.textSecondary,
                 )
+                TingyuIconButton(
+                    icon = Icons.Filled.Search,
+                    contentDescription = "匹配歌曲与歌词",
+                    onClick = { openTrackMatch(track) },
+                    tint = colors.textSecondary,
+                )
                 Box {
                     TingyuIconButton(
                         icon = Icons.Filled.MoreVert,
@@ -321,6 +330,13 @@ fun NowPlayingScreen(
                                 menuOpen = false
                                 lyricsTab = LyricsSearchTab.SEARCH
                                 showLyricsSearch = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("匹配歌曲与歌词", style = TingyuType.Body, color = colors.textPrimary) },
+                            onClick = {
+                                menuOpen = false
+                                openTrackMatch(track)
                             },
                         )
                         DropdownMenuItem(
