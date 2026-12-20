@@ -20,6 +20,8 @@
 
 - Windows 原生窗口、Ctrl 快捷键提示、关闭最后一个窗口退出，以及 Windows 用户数据目录（`%APPDATA%\com.halunhaku.tingyu`）。
 - 复用本地曲库、播放队列、收藏、歌单和来源管理界面。
+- 支持**听屿服务端（`tingyu_server`）远程来源**：填写服务端地址与访问令牌后连接软路由 / NAS 上的 `tingyu-server`，支持带 Bearer 鉴权的封面缓存、远程播放（mpv 直连 `/stream`）与收藏 / 歌词 / 播放记录写穿；凭据存入 Windows 凭据管理器。
+- Windows 凭据管理器保存 WebDAV 密码、夸克 Cookie、服务端 Token 与 AI API Key。
 - 手动元数据重搜；手动批量补全与启动自动补全配额分离。
 - 独立 AI 连接测试、服务商下拉选择、单首与批量识别；先预览建议，确认后搜索和写回。
 - QQ 音乐、网易云、酷狗与 LRCLIB 歌词候选搜索、预览和单独保存。
@@ -66,3 +68,6 @@ Go 版本以 [client/go.mod](../client/go.mod) 为准（目前为 1.27.3）。
 - [Windows W0 验收记录](windows-w0.md)
 - [截图说明](screenshots/windows/README.md)
 - [项目首页](../README.md)
+- [桌面端源码与构建说明](../client/README.md)
+- [Android 客户端](../android/README.md) · [Linux / Omarchy 平台说明](platform-linux.md)
+- [服务端 API 契约](server-api.md) · [iStoreOS / 软路由部署与内置 Web 管理端](../deploy/istoreos/README.md)

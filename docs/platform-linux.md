@@ -2,7 +2,7 @@
 
 听屿已将原 `tingyu-omarchy` 仓库合并入统一主仓 [halunhaku/tingyu](https://github.com/halunhaku/tingyu)，与 macOS 和 Windows 共享同一套 Go + MyGo 1.0 + libmpv 客户端代码。
 
-当前为开发预览版：构建、窗口、曲库、播放、MPRIS、Omarchy 主题跟随、夸克网盘登录与本地安装都已跑通（出声与夸克登录由作者本人实测确认）；**正式发版、WebDAV 与真键盘媒体键仍在完善中**。
+当前处于预览迭代阶段：构建、窗口、曲库、播放、MPRIS、Omarchy 主题跟随、夸克网盘登录、听屿服务端远程来源与本地安装都已跑通（出声与夸克登录由作者本人实测确认）；**正式发版分发、WebDAV 在 Linux 上的验收与真键盘媒体键仍在完善中**。
 
 ![听屿 Omarchy 版曲库界面：强调色与圆角跟随 Omarchy 桌面](screenshots/omarchy/readme-library.png)
 
@@ -17,11 +17,12 @@
 | 播放验收 | 内置 harness 在 Linux 上 **27/27**：9 种格式 + seek、远端鉴权/Range/无长度流、gapless、loop、倍速、音量、200 首连播；`AO: [pipewire]` 9/9，采样率跟随源，underrun 0 |
 | 出声 | 作者本人试听确认：有声音，切歌、进度、结尾都正常 |
 | 云盘 | 夸克网盘扫码登录验证通过；WebDAV 尚未在 Linux 上验收 |
+| 听屿服务端 | 桌面端统一来源层新增 `tingyu_server` 适配器：连接软路由 / NAS 上的 `tingyu-server`，支持带 Bearer 鉴权的封面缓存、远程播放与收藏 / 歌词 / 播放记录写穿；与 Android 端、服务端内置 Web 端共用同一份曲库 |
 | MPRIS | `playerctl` 可见可控：title/artist/album/`mpris:length`/封面都对，`play-pause`、`next`、`previous`、`position` 生效；播完为 `Stopped`，换曲位置归零 |
 | 桌面观感 | 跟随 Omarchy 的 `accent` 与 Hyprland 的 `decoration:rounding`，主题切换 2 秒内生效；检测到桌面主题时设置页自动显示「跟随桌面主题」开关 |
-| 文件对话框 | 走 `xdg-desktop-portal`（进程内 GTK 选择器在 Hyprland 下会把确认按钮摆到屏幕外） |
+| 文件对话框 | 默认设置 `GTK_USE_PORTAL=1` 走 `xdg-desktop-portal`（进程内 GTK 选择器在 Hyprland 下会把确认按钮摆到屏幕外；手动设置 `GTK_USE_PORTAL` 可覆盖默认值）；对应 `pkgbuild/PKGBUILD` 的 `optdepends=('xdg-desktop-portal: native file chooser dialog')` |
 | 桌面集成 | 「显示所在文件夹」走 `FileManager1`，失败回退 `xdg-open`；一库一实例，第二次启动只是把窗口提到前台 |
-| 安装 | `./scripts/linux-install.sh` 装到 `~/.local/bin` + 应用启动器，无 root；`pkgbuild/PKGBUILD` 可 `makepkg` 出包 |
+| 安装与打包 | `./scripts/linux-install.sh` 装到 `~/.local/bin` + 应用启动器，无 root；`pkgbuild/PKGBUILD` 声明 `makedepends=('go>=1.27')` 并带 `check()`（`CGO_ENABLED=0 go test -short ./...`），可 `makepkg` 出包（`makepkg` 默认会跑 `check()`，跳过可用 `--nocheck`） |
 
 ## 从源码构建
 
@@ -44,7 +45,16 @@ cd tingyu/client
 ./build/tingyu
 ```
 
-运行库由 Omarchy 自带：`gtk3`、`webkit2gtk-4.1`、`libsecret`、`mpv`。
+运行库由 Omarchy 自带：`gtk3`、`webkit2gtk-4.1`、`libsecret`、`mpv`；文件选择对话框推荐同时安装 `xdg-desktop-portal`（Omarchy 默认已带 `xdg-desktop-portal-gtk`）。
+
+### PKGBUILD 打包
+
+```bash
+cd pkgbuild
+makepkg -si
+```
+
+`pkgbuild/PKGBUILD` 的 `check()` 会在 `client/` 下执行 `CGO_ENABLED=0 go test -short ./...`（与 CI 相同的快速门禁）；`pkgver` 需与 `client/mygo.json`、`client/internal/ui/model/state.go` 保持一致（`client/scripts/check-versions.sh` 校验）。
 
 ## 已知限制
 
@@ -56,8 +66,7 @@ cd tingyu/client
 
 ## 相关文档
 
-- [迁移范围与里程碑](plan/2026-11-12-omarchy-migration-scope.md)
-- [M1 播放记录](plan/2026-11-12-m1-playback-record.md)
-- [M2 MPRIS 记录](plan/2026-11-12-m2-mpris-record.md)
-- [M4 桌面主题记录](plan/2026-11-12-m4-theme-record.md)
 - [项目首页](../README.md)
+- [桌面端源码与构建说明](../client/README.md)
+- [Android 客户端](../android/README.md) · [Windows 平台说明](platform-windows.md)
+- [服务端 API 契约](server-api.md) · [iStoreOS / 软路由部署与内置 Web 管理端](../deploy/istoreos/README.md)

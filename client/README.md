@@ -1,6 +1,15 @@
-# client/：听屿 macOS 客户端（MyGo）
+# client/：听屿 Go 客户端与无头服务端（macOS / Linux / Windows / Server）
 
-迁移方案 **M1 + M2 + M3 + M4 + 内核数据能力 + M5 + M6** 的实现：M1 是选目录扫描入库、进程内 libmpv 播放、系统媒体会话（Now Playing / 媒体键）、关窗续播；M2 是内核生产化（9 格式矩阵、远端 Range/鉴权、gapless、循环三态、失败快照、倍速/音量、200 首队列）；M3 是远端来源（WebDAV 全链路、夸克扫码登录/目录/直链与过期刷新、同步进度与取消、Keychain 凭据）；M4 是「声档」设计令牌、全部页面、舞台/队列/歌词与命令面板；内核数据能力补上 M4 留下的五个缺口——**收藏写入、歌单读写、来源删除、随机播放、SQL 分页与聚合**；M5 是**元数据与图片**——四源补全（QQ 音乐 / 网易云 / iTunes / LRCLIB）+ 可选 AI 兜底、人工匹配、封面内容寻址缓存与孤儿回收、封面取色接到舞台、歌词逐行/逐字两种渲染；M6 是分发与质量——**内到外签名、DMG、公证流水线、只跑 macOS 的 Go CI、四类契约测试与键盘可达性**；M7 是切换与收尾——**真实曲库切换（默认读写真实目录）、真实数据备份、删除 Flutter 客户端与残留 Windows 工具链、文档收口**，仓库自此只有这一个客户端。
+本目录承载同一套 Go 代码的桌面三端（macOS / Linux / Windows）与无头服务端 `tingyu_server`（`cmd/tingyu-server`）：
+
+迁移方案 **M1 + M2 + M3 + M4 + 内核数据能力 + M5 + M6** 的实现：M1 是选目录扫描入库、进程内 libmpv 播放、系统媒体会话（Now Playing / 媒体键）、关窗续播；M2 是内核生产化（9 格式矩阵、远端 Range/鉴权、gapless、循环三态、失败快照、倍速/音量、200 首队列）；M3 是远端来源（WebDAV 全链路、夸克扫码登录/目录/直链与过期刷新、同步进度与取消、Keychain 凭据）；M4 是「声档」设计令牌、全部页面、舞台/队列/歌词与命令面板；内核数据能力补上 M4 留下的五个缺口——**收藏写入、歌单读写、来源删除、随机播放、SQL 分页与聚合**；M5 是**元数据与图片**——四源补全（QQ 音乐 / 网易云 / iTunes / LRCLIB）+ 可选 AI 兜底、人工匹配、封面内容寻址缓存与孤儿回收、封面取色接到舞台、歌词逐行/逐字两种渲染；M6 是分发与质量——**内到外签名、DMG、公证流水线、Go CI、四类契约测试与键盘可达性**；M7 是切换与收尾——**真实曲库切换（默认读写真实目录）、真实数据备份、删除 Flutter 客户端与残留 Windows 工具链、文档收口**。
+
+M7 之后，同一套 `client/` 继续承载 Linux / Omarchy 与 Windows 桌面端，并新增：
+
+- **无头服务端 `tingyu-server`**（`cmd/tingyu-server`，构建标签 `tingyu_headless`）：静态编译运行在软路由 / NAS / Linux 主机，提供 HTTP / 流媒体 API 与内置 Web 管理、试听端；通过 `internal/sqldb` 使用纯 Go SQLite，不依赖 MyGo。部署见 [deploy/istoreos/README.md](../deploy/istoreos/README.md)，接口契约见 [docs/server-api.md](../docs/server-api.md)。
+- **桌面端接入 `tingyu_server` 远程来源**：来源层新增第 4 类适配器（统一 `tingyu://` 合成路径），支持远程曲库扫描、带 Bearer 鉴权封面缓存、远程播放（mpv 直连 `/stream`）以及收藏 / 歌词 / 播放记录写穿。
+
+Android 原生客户端位于同级 `android/` 目录，见 [android/README.md](../android/README.md)。
 
 验收记录与逐条证据：[M1 记录](../docs/plan/2026-10-25-macos-mygo-m1-record.md)、[M2 记录](../docs/plan/2026-10-25-macos-mygo-m2-record.md)、[M3 记录](../docs/plan/2026-10-25-macos-mygo-m3-record.md)、[M4 记录](../docs/plan/2026-10-25-macos-mygo-m4-record.md)、[内核数据能力记录](../docs/plan/2026-10-26-macos-mygo-kernel-data-record.md)、[M5 记录](../docs/plan/2026-10-26-macos-mygo-m5-record.md)、[M6 记录](../docs/plan/2026-10-26-macos-mygo-m6-record.md)、[M7 记录](../docs/plan/2026-10-26-macos-mygo-m7-record.md)。
 
@@ -12,7 +21,8 @@ client/
 ├── mygo.json                    应用名、bundle id、版本、最低 macOS、出包目录
 ├── resources/icon.png           1024×1024 图标
 ├── internal/
-│   ├── library/                 SQLite：schema 补差、分页查询与聚合、收藏/歌单/来源删除、扫描合并、播放历史、补全写回、revision
+│   ├── sqldb/                  双驱动 SQLite：桌面端走 MyGo（cgo），无头服务端走 modernc 纯 Go；统一 WAL / synchronous=NORMAL / journal_size_limit
+│   ├── library/                 SQLite：schema 补差、分页查询与聚合、收藏/歌单/来源删除、扫描合并、播放历史、补全写回、revision、手动元数据编辑
 │   ├── scan/                    目录遍历 + 9 格式元数据 + 内容寻址封面
 │   ├── images/                  M5 图片管线：内容寻址封面库、HTTP 抓取与命中统计、解码/缩放、封面取色
 │   ├── metadata/                M5 抓取层：QQ 音乐 / 网易云 / iTunes / LRCLIB、OpenCC、AI 兜底、人工候选
@@ -27,7 +37,8 @@ client/
 │   │   └── pages/               曲库、收藏、专辑、艺术家、歌单、搜索、舞台、队列、歌词、设置、来源、引导
 │   ├── shell/                   外壳：侧栏、页面调度、快捷键、装配 Model
 │   ├── app/                     装配：窗口、应用菜单、扫描编排、退出
-│   ├── sources/                 M3 来源层：WebDAV、夸克（Cookie/扫码/直链）、Keychain 凭据、同步编排、直链刷新
+│   ├── sources/                 M3 来源层：WebDAV、夸克（Cookie/扫码/直链）、听屿服务端（tingyu:// 适配器，带 Bearer 鉴权与封面缓存）、Keychain 凭据、同步编排、直链刷新
+│   ├── server/                  tingyu-server HTTP 服务：REST API、流媒体与封面、异步任务、内置 Web 管理端（go:embed，含试听播放器）
 │   ├── sourcemock/              M3 验收用本地协议模拟服务（WebDAV / 夸克，可注入 401/403/503/畸形响应）
 │   ├── sourceaccept/            M3 验收 harness（120 首 WebDAV / 扫码 / 直链刷新 / 取消 / Keychain）
 │   ├── m5accept/                M5 验收 harness（20 首无标签补全 / 离线 / 封面缓存 / 取色 / 人工匹配 / 截图）
@@ -36,6 +47,7 @@ client/
 ├── cmd/accept/                  M2 验收 harness 入口（不随产品发布）
 ├── cmd/sourceaccept/            M3 验收 harness 入口（不随产品发布）
 ├── cmd/m5accept/                M5 验收 harness 入口（不随产品发布）
+├── cmd/tingyu-server/          无头服务端入口（-tags tingyu_headless，不依赖 MyGo）
 ├── tools/screenshots/           M4 截图：同一 View 经 ui.Render 渲染各页深/浅
 ├── scripts/
 │   ├── bundle.sh                编译 + 内到外签名 libmpv/FFmpeg frameworks + 组装 .app（DMG/公证可选）
@@ -46,6 +58,8 @@ client/
 │   ├── run-m2-accept.sh         构建并运行 M2 验收 harness，输出 evidence
 │   ├── run-m3-accept.sh         构建并运行 M3 验收 harness，输出 evidence
 │   ├── run-m5-accept.sh         M5 质量门（gofmt/vet/test/-race）+ 验收 harness
+│   ├── server-build.sh          无头服务端静态交叉编译（linux-amd64 / linux-arm64 + SHA256SUMS）
+│   ├── check-versions.sh        校验 mygo.json / state.go / PKGBUILD 三处桌面版本一致
 │   └── measure-scroll.sh        M4 10,000 行滚动帧时间与原始采样
 └── README.md
 ```
@@ -80,7 +94,7 @@ NOTARY_PROFILE=notary DMG=1 ./scripts/bundle.sh
 
 # 校验（--require-notarized 让未公证的构建判失败）
 ./scripts/verify-bundle.sh build/darwin-arm64/听屿.app --launch
-./scripts/verify-bundle.sh build/darwin-arm64/听屿-0.1.0.dmg --require-notarized
+./scripts/verify-bundle.sh build/darwin-arm64/听屿-0.2.0.dmg --require-notarized
 ```
 
 - `NOTARY_PROFILE` 是用 `xcrun notarytool store-credentials notary --keychain <keychain>` 存进钥匙串的档案名；凭据**不进仓库、不进日志**。
@@ -99,7 +113,7 @@ TINGYU_DATA_DIR=/tmp/tingyu-copy /tmp/tingyu
 
 ## 数据目录、备份与写库边界
 
-- `library.sqlite`：`TINGYU_DATA_DIR` 指向的目录，否则 `~/Library/Application Support/com.halunhaku.tingyu`（**M7 起这就是真实曲库，客户端默认读写它**）。
+- `library.sqlite`：`TINGYU_DATA_DIR` 指向的目录，否则 macOS 为 `~/Library/Application Support/com.halunhaku.tingyu`（Linux / Windows 路径见根 [README.md](../README.md)）。**M7 起这就是真实曲库，客户端默认读写它**。服务端使用同一 schema（`PRAGMA user_version = 2`）与 WAL 模式。
 - 只读现在是显式选择：`TINGYU_READ_ONLY=1` 打开库但不写它（扫描、收藏、歌单、补全写回、封面清理全部被拒绝并提示）。开发/验收要看真实库又不想动它时用它。
 - 开发/验收要**写**时：`TINGYU_DATA_DIR=/tmp/tingyu-copy`，库里 `cp library.sqlite /tmp/tingyu-copy/`，`covers/` 一并复制。
 - 备份与退回：M7 切换前把 `library.sqlite`、`covers/`、`settings.json`（存在才复制）备份到 `~/Library/Application Support/com.halunhaku.tingyu/backups/<timestamp>/`，校验和与切换前后对比见 [M7 记录](../docs/plan/2026-10-26-macos-mygo-m7-record.md)。恢复：退出 App，`cp -p backups/<timestamp>/library.sqlite "$HOME/Library/Application Support/com.halunhaku.tingyu/library.sqlite"`，封面目录同理。
@@ -110,7 +124,7 @@ TINGYU_DATA_DIR=/tmp/tingyu-copy /tmp/tingyu
   4. 收藏（`SetFavorite` / `SetFavorites`）：`tracks.is_favorite`，单条或一批在一个事务里；
   5. 歌单（`CreatePlaylist` / `RenamePlaylist` / `DeletePlaylist` / `AddTracksToPlaylist` / `RemovePlaylistItem` / `MovePlaylistItem`）：位置始终压紧成 `0..n-1`，删除歌单靠外键级联清条目、不动曲目；
   6. 删除来源（`DeleteSource`）：曲目 + 歌单条目（级联）+ `music_sources` 行，随后 `scan.CollectOrphanCovers` 只删除**已无任何曲目引用**的内容寻址封面；凭据由调用方一并清除。
-- 凭据（WebDAV 密码、夸克 Cookie）只走系统钥匙串（`mygo.Secrets`，purego 调 Security.framework），服务名 `com.halunhaku.tingyu.sources`，账号名沿用 Flutter 版（`webdav_password_<id>` / `quark_cookie_<id>`）；没有明文回退。
+- 凭据（WebDAV 密码、夸克 Cookie、听屿服务端访问令牌）只走系统钥匙串（`mygo.Secrets`，purego 调 Security.framework，Linux 为 libsecret，Windows 为凭据管理器），服务名 `com.halunhaku.tingyu.sources`，账号名沿用 Flutter 版（`webdav_password_<id>` / `quark_cookie_<id>`，以及新增的 `tingyu_server_token_<id>`）；没有明文回退。
 - `PRAGMA user_version` 固定 2；迁移只建缺失表/索引、只加可空列。本阶段新增 5 个**排序索引**（`idx_tracks_sort_*`，只影响顺序，不改列、不动版本号），理由见记录 §3。
 - 封面仍是内容寻址（FNV-1a，`.png/.jpg`），二进制不入库。
 
@@ -125,7 +139,7 @@ TINGYU_DATA_DIR=/tmp/tingyu-copy /tmp/tingyu
 - 每曲头经 `on_load` 钩子下发 `http-header-fields`；切换到无头的曲目会**清空**该属性，避免上一首的 `Authorization` 泄漏给下一个 URL。
 - `Close` 先等在途的预取 goroutine 结束再销毁 mpv core（否则预取会把结果 append 到已销毁的内核）。
 
-## M3 来源（WebDAV / 夸克）
+## M3 来源（WebDAV / 夸克 / 听屿服务端）
 
 - **WebDAV**：`PROPFIND Depth:1` 广度优先，目录间隔 120 ms，幂等请求退避重试（429/503/5xx）；401/403/429/503 与坚果云 `BlockedTemporarily` 的用户文案与 Flutter 版**逐字一致**；根目录 403 视为凭据/路径问题（给"重新登录"），子目录 403 只跳过该目录并计入 `skipped`（整个快照因此不权威）。
 - **夸克**：扫码登录（申请 token → 轮询四态 → `service_ticket` 换 Cookie，要求 `__pus`）、Cookie 容器（解析/去重/`Set-Cookie` 回写钥匙串）、目录翻页（缺页或结构异常 = 未取全）、直链（fid 缓存 5400 s）与播放头。**协议按 Flutter 版解析代码复刻，未在真实账号上验证**（见 M3 记录 §8）。
@@ -133,12 +147,20 @@ TINGYU_DATA_DIR=/tmp/tingyu-copy /tmp/tingyu
 - **播放**：远端曲目仍是一个 URI + 按曲目的头（WebDAV Basic、夸克 Cookie/UA/Referer），Go 不中转音频字节。夸克直链过期时 `sources.Recoverer` 使缓存失效并重新走 `PlayTracks`（因此 mpv 收到的是**不同 URI**，规避同 URI 复用 demuxer）；每首 30 s 冷却，避免失效登录变成重试循环。
 - **重新登录**：鉴权失败会写入来源行并在来源卡片显示 `重新登录`，不会静默空列表。
 - **凭据**：Keychain 单条上限 2560 B，夸克 Cookie 超限时按 `<key>#N` 分片存；`credentials-keychain` 验收会读回、用 `security find-generic-password` 查属性、并扫描数据目录确认无明文。日志侧同样不落凭据：播放器的调试行只打印头**字段名**（`mpv: per-track headers [Authorization] …`），URL 的查询串与 userinfo 经 `redactURIs` 变成 `<redacted>`。
-- 界面为**最小可用**：来源页的 WebDAV 表单、夸克扫码/粘贴 Cookie、进度条与取消、来源卡片重登录入口。网页内嵌登录（WebView）不在本阶段；**来源删除**已由内核数据能力阶段接通（曲目、歌单条目、共享封面与钥匙串凭据的语义见[该阶段记录](../docs/plan/2026-10-26-macos-mygo-kernel-data-record.md) §2.3）。
+- **听屿服务端**（`tingyu_server`，第 4 类来源）：新增 `sources.TingyuServer` 适配器，来源地址存于 `music_sources.server_url`，Bearer token 存于系统钥匙串（账户 `tingyu_server_token_<id>`）。曲目路径统一包装为 `tingyu://<URL 编码后的远端曲目 ID>`，避免与本地文件路径混淆；扫描时拉取远端 `/api/v1/tracks` 分页并下载封面到本地内容寻址 `covers/`，服务端元数据（含补全/手动编辑结果）与收藏为权威直接覆盖；播放走远端 `/api/v1/tracks/{id}/stream` + `Authorization: Bearer` 头（由 mpv 直连，不经 Go 中转音频）；收藏、歌词保存与播放记录写穿到服务端，远程歌词在本地缺失时懒加载缓存。
+- 界面为**最小可用**：来源页的 WebDAV 表单、夸克扫码/粘贴 Cookie、听屿服务端地址/令牌表单与重登入口、进度条与取消、来源卡片重登录入口。网页内嵌登录（WebView）不在本阶段；**来源删除**已由内核数据能力阶段接通（曲目、歌单条目、共享封面与钥匙串凭据的语义见[该阶段记录](../docs/plan/2026-10-26-macos-mygo-kernel-data-record.md) §2.3）。
 
 ```bash
 ./scripts/run-scrub-probe.sh               # 拖动 seek 的 Range 请求对比（legacy/view 两种策略）
 ./scripts/run-m3-accept.sh     # 10 个 check：WebDAV 120 首 + 远端播放/seek + 扫码 + 直链刷新 + 取消 + Keychain
 ```
+
+## 无头服务端与桌面远程接入
+
+- **入口**：`cmd/tingyu-server`，以 `-tags tingyu_headless` 构建，使用 `internal/sqldb` 的 pure-Go SQLite（modernc），**不依赖 MyGo**（CI 用 `go list -deps` 断言）。环境变量包括 `TINGYU_LISTEN`、`TINGYU_AUTH_TOKEN`、`TINGYU_DATA_DIR`、`TINGYU_SECRET_KEY`、`TINGYU_MUSIC_DIRS`、`TINGYU_LOG_LEVEL`、`TINGYU_READ_ONLY`。
+- **服务能力**：曲库读写、音频流 Range 透传、封面（本地内容寻址文件或 302 外链）、收藏/歌单/歌词、夸克扫码与 Cookie 推送、WebDAV/本地来源、免 AI 多源补全与手动编辑元数据、歌词搜索、异步任务、内置 Web 管理端与网页试听播放器。接口契约见 [docs/server-api.md](../docs/server-api.md)。
+- **Android 与 Web**：Android 已有完整远程管理中心、Pending Outbox 与版本化 Bearer 封面缓存；内置 Web 端随服务端内嵌发布，浏览器访问 `http://<路由IP或Tailscale IP>:8787/`。
+- **构建与部署**：`./scripts/server-build.sh all`（linux-amd64 / linux-arm64 + SHA256SUMS）；iStoreOS / OpenWrt 部署、procd 与数据目录说明见 [deploy/istoreos/README.md](../deploy/istoreos/README.md)。
 
 ## M2 验收 harness
 
@@ -167,7 +189,13 @@ harness 直接驱动生产的 `internal/mpv` + `internal/player`（与应用同�
 
 ## CI
 
-`.github/workflows/macos.yml`（只跑 macOS）：`gofmt -l` → `go vet` → `go test -race` → `fetch-frameworks.sh`（固定版本 + sha256） → `bundle.sh`（universal + DMG）→ `verify-bundle.sh`。有 Apple 凭据（`MACOS_CERTIFICATE` 等 6 个仓库 Secrets）时导入临时钥匙串并签名 + 公证，缺凭据时如实降级为 ad-hoc 并在校验步骤说明，不假装公证过。M7 起仓库只有这一个 workflow（`flutter.yml` 已删除）。
+仓库共有五个 workflow（`client/**` 与 `pkgbuild/PKGBUILD` 变更触发 Go 相关 workflow）：
+
+- `.github/workflows/macos.yml`：`gofmt -l` → `go vet` → `go test -race` → `fetch-frameworks.sh`（固定版本 + sha256）→ `bundle.sh`（universal + DMG）→ `verify-bundle.sh`。有 Apple 凭据（`MACOS_CERTIFICATE` 等 6 个仓库 Secrets）时导入临时钥匙串并签名 + 公证，缺凭据时如实降级为 ad-hoc 并在校验步骤说明，不假装公证过。
+- `.github/workflows/linux.yml`：`gofmt` → `go vet` → `go test -short`（跳过三项机器帧预算门槛）→ Windows / macOS 交叉编译，以及 **Headless 门禁**：`-tags tingyu_headless` 的 `go vet` + `go test`（`sqldb/library/sources/enrich/metadata/images/server` 包）、`tingyu-server` 不得依赖 MyGo 的断言、`linux/arm64` 服务端交叉编译、内嵌 `app.js` 的 `node --check`、`check-versions.sh` 与 init 脚本语法检查。
+- `.github/workflows/android.yml`（Android 客户端）：`testDebugUnitTest lintDebug assembleDebug` 并上传 Debug APK。
+- `.github/workflows/android-release.yml`（`android-v*` 标签）：按 tag 派生 `versionName/versionCode`，配置签名 secrets 时发正式 Release APK，否则降级为 Debug APK 并在 release 说明中注明。
+- `.github/workflows/server-release.yml`（`server-v*` 标签）：headless vet / test、无 MyGo 依赖校验、静态交叉编译 `linux-amd64` / `linux-arm64` 与 `SHA256SUMS`，并连同 iStoreOS 部署文件一起发布。
 
 ## 键盘
 

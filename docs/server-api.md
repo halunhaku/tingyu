@@ -1,8 +1,18 @@
 # Tingyu Server HTTP / 流媒体 API 契约（v1）
 
-本文档是 `tingyu-server`（`client/cmd/tingyu-server`，构建标签 `tingyu_headless`）的 HTTP 接口规范，供 Wave 2 服务端实现与 Android / 桌面端远程客户端共同遵守。
+本文档是 `tingyu-server`（`client/cmd/tingyu-server`，构建标签 `tingyu_headless`）的 HTTP 接口规范，供 Android 端、桌面三端、内置 Web 端与其他兼容客户端共同遵守。
 
 服务端直接复用 `client/internal/library`、`client/internal/sources`、`client/internal/enrich`、`client/internal/metadata`、`client/internal/scan`、`client/internal/images` 与 `client/internal/rangesrv` 中已验证的模型与行为；字段命名以本文档为准，语义以对应 Go 包为准。
+
+## 客户端实现状态矩阵
+
+| 客户端 | 实现状态 | 说明 |
+|:---|:---|:---|
+| 内置 Web 管理端与试听端（`client/internal/server/web`，`//go:embed`） | **已完整实现** | 登录鉴权、曲库 / 专辑 / 艺术家 / 歌单 / 收藏 / 歌词、来源管理（本地 / WebDAV / 夸克扫码与 Cookie 推送）、免 AI 多源补全与手动编辑、AI 配置与批量补全、异步任务、网页试听播放器（Range 流）。浏览器直接打开 `http://<host>:8787/` |
+| Android 端（`android/`） | **已完整实现** | 四类来源（含 `tingyu_server`）、远程管理中心、`enrich` / `enrich/batch` / `PATCH tracks` / `lyrics/search` 等端点接入、Pending Outbox 离线同步、版本化 Bearer 封面缓存与原地 Token 更新 |
+| 桌面三端（`client/`，macOS / Linux / Windows） | **已实现远程来源接入、封面缓存、播放与核心写穿** | 接入 `tingyu_server` 远程来源（分页扫描、带 `Authorization: Bearer` 的封面缓存与 `/stream` 播放）、收藏 / 歌词 / 播放记录写穿与服务端歌词拉取；免 AI 补全、手动编辑等服务端管理操作目前通过内置 Web 端或 Android 远程管理中心完成 |
+
+> 下表接口均为已实现契约；某一端尚未做成 UI 的端点仍可由其他客户端直接调用。
 
 ---
 
@@ -42,7 +52,7 @@
 
 ### 1.4 鉴权
 
-- 除 `GET /api/v1/health` 外，所有端点都要求鉴权。
+- 除 `GET /api/v1/health` 与 `HEAD /api/v1/health` 外，所有端点都要求鉴权。
 - 标准方式：
 
   ```
@@ -451,13 +461,14 @@
 
 ## 3. 端点详细
 
-> 除 `GET /api/v1/health` 外，以下端点均需鉴权。下文省略重复的 401 说明。
+> 除 `GET /api/v1/health` 与 `HEAD /api/v1/health` 外，以下端点均需鉴权。下文省略重复的 401 说明。
 
 ### 3.1 系统状态
 
 #### `GET /api/v1/health`
 
 - 鉴权：**不需要**。
+- 支持 `GET` 与 `HEAD`（`HEAD` 返回相同状态与头，不发送正文）。
 - 响应 `200`：
 
 ```json
@@ -541,7 +552,7 @@
 
 - `title` 传入时去除首尾空白后不能为空，否则返回 `400 validation_error`。
 - `artist` / `album` 传入空字符串可清空；未传字段保持原值。
-- `cover_art_url` 传入非空值时同步更新该字段并清空陈旧的 `cover_art_path`（让 `/tracks/{id}/cover` 跟随新 URL）；传入 `""` 时清空 `cover_art_url`（保留已有本地封面文件）。
+- `cover_art_url` 传入非空值时必须是合法的 `http/https` 地址（否则 `400 validation_error`），同步更新该字段并清空陈旧的 `cover_art_path`（让 `/tracks/{id}/cover` 返回 `302` 跟随新 URL）；传入 `""` 时清空 `cover_art_url`（保留已有本地封面文件）。
 - 写回 SQLite 并递增曲库/行修订号；返回 `200`：更新后的完整 Track 对象。
 - 错误：`400 validation_error`、`404 track_not_found`、`403 read_only`。
 
@@ -638,15 +649,19 @@
 #### `GET /api/v1/tracks/{id}/cover`
 
 - 鉴权：`Authorization` 头或 `?token=<token>`。
-- 行为：读取 `track.cover_art_path` 对应的 `{TINGYU_DATA_DIR}/covers/<cover_art_path>` 文件并返回二进制；若 `cover_art_path` 为空而 `cover_art_url` 为合法的 http/https 地址（手动编辑元数据后），返回 `302 Found` 重定向到该 URL。
-- 响应 `200`：
+- 行为：
+  - 若 `track.cover_art_path` 是合法的内容寻址封面名（`scan.IsCoverName`），读取 `{TINGYU_DATA_DIR}/covers/<cover_art_path>` 并返回二进制；
+  - 若 `cover_art_path` 为空（或非法），而 `cover_art_url` 为合法的 `http/https` 地址（例如手动编辑元数据后），返回 `302 Found` 重定向到该 URL，让客户端跟随新地址（`/cover` 始终是封面的唯一入口）；
+  - 两者都没有或重定向目标无效时返回 `404 cover_not_found`。
+- 响应 `302`（外链重定向）：`Location` 为目标 URL（仅限 `http/https`），无正文，也不附带下方 `ETag` / `Cache-Control`；
+- 响应 `200`（本地封面）：
   - `Content-Type`：按文件内容检测（`image/jpeg` / `image/png`）或扩展名。
-  - `ETag`：基于封面内容或内容寻址文件名的强 ETag，例如 `"<cover_art_path>"`（形如 `"0a1b2c3d4e5f6071.jpg"`）。
+  - `ETag`：基于内容寻址文件名的强 ETag，例如 `"0a1b2c3d4e5f6071.jpg"`。
   - `Cache-Control: public, max-age=31536000, immutable`（封面按内容寻址，内容变化必换文件名）。
   - 支持 `If-None-Match`：匹配时返回 `304 Not Modified`，无正文。
   - 支持 `HEAD`。
-- 错误：曲目不存在 `404 track_not_found`；无封面（`cover_art_path` 为空）或文件缺失 `404 cover_not_found`。
-- 说明：`cover_art_path` 为空但 `cover_art_url` 非空时，服务端不代理抓取外部 URL；需先通过元数据补全/扫描落盘到 `covers/`。不得允许路径穿越（只接受 `scan.IsCoverName` 形式或严格限制在 `covers/` 内）。
+- 错误：曲目不存在 `404 track_not_found`；无有效本地封面且无合法外链、或本地封面文件缺失 `404 cover_not_found`。
+- 说明：服务端**不会代理抓取外部 URL**，但会在 `cover_art_path` 为空且 `cover_art_url` 合法时返回 `302` 让客户端直接跟随（外链内容变化不受服务端 `immutable` 缓存控制，客户端应按 URL 或内容版本参数缓存）。不得允许路径穿越（只接受 `scan.IsCoverName` 形式或严格限制在 `covers/` 内）。
 
 #### `POST /api/v1/tracks/{id}/played`
 
@@ -1188,15 +1203,16 @@
 ```
 
 - `path` 必填，必须是绝对路径且指向已存在的目录；否则 `400 validation_error`。
+- 允许目录白名单：若配置了 `TINGYU_MUSIC_DIRS`（冒号分隔的绝对目录列表），`path` 解析符号链接后必须位于其中任一目录或其子目录内；未配置时拒绝明显的系统目录（`/`、`/etc`、`/proc`、`/usr` 等），不合规返回 `400 validation_error`。
 - `name` 可选；为空时取 `filepath.Base(path)`。
 - 行为：
   - 若该目录已被现有 local 来源占用（`library.SourceByFolder` 的路径规范化比较），则更新该来源的 `name`/`local_folder_path`，保留其 `id`、曲目与关联，返回 `200`；
   - 否则创建新来源：`id = src-<UnixMicro>`，`kind = "local"`，`sync_status = "未同步"`，`track_count = 0`，返回 `201`。
 - 不自动触发扫描；调用 `POST /sources/{id}/scan` 或 `POST /scan`。
 - 响应：Source 对象。
-- 错误：`400 validation_error`、`403 read_only`、`409`（并发创建同目录时可返回冲突，客户端可重试读取）。
+- 错误：`400 validation_error`、`403 read_only`、`500 internal_error`。
 
-> 启动时的 `TINGYU_MUSIC_DIRS`（冒号分隔的绝对目录列表）会按同样规则为每个存在的目录确保一个 local 来源（复用同目录已有来源），不会自动扫描。
+> 启动时的 `TINGYU_MUSIC_DIRS` 会按同样规则为每个存在的目录确保一个 local 来源（复用同目录已有来源），不会自动扫描；它同时也是上述允许目录白名单。
 
 #### `POST /api/v1/sources/webdav`
 
@@ -1479,16 +1495,17 @@
 
 ---
 
-## 4. 实现映射与约束摘要（供 Wave 2 对照）
+## 4. 实现映射与约束摘要
 
 1. **曲库读写全部走 `internal/library` 现有方法**：`TracksPage`/`CountTracks`、`AlbumsPage`/`CountAlbums`、`ArtistsPage`/`CountArtists`、`Track`、`Search` 查询、`RecordPlay`/`BackfillDuration`、`SetFavorite`、`Playlists`/`Playlist`/`CreatePlaylist`/`RenamePlaylist`/`DeletePlaylist`/`AddTracksToPlaylist`/`RemovePlaylistItem`/`MovePlaylistItem`、`ReplaceLyrics`、`Replace` 歌词写入、`SourceByFolder`/`UpsertSource`/`DeleteSource`/`ReferencedCovers`、`Counts`、`Sources`、`MergeScan`、`UpdateSourceSync`、`CountSourceTracks`、`EnrichmentTargets`/`ApplyEnrichment`/`ApplyEnrichmentUnchanged`/`UpdateTrackMetadata`。
-2. **多来源凭据存储**：桌面端使用系统 Keychain；无头服务端用 `TINGYU_SECRET_KEY` 加密保存在 `TINGYU_DATA_DIR` 下的服务端存储中（实现可为独立凭据文件或附加表，不得写入日志或响应）。需要保存的凭据：WebDAV 密码（按来源 ID）、夸克 Cookie（按来源 ID）、AI 配置（含 API Key）。
+2. **多来源凭据存储**：桌面端使用系统钥匙串；无头服务端用 `TINGYU_SECRET_KEY` 派生密钥将凭据以 AES-256-GCM 加密保存在 `TINGYU_DATA_DIR/credentials.enc`（未设置 `TINGYU_SECRET_KEY` 时自动生成同目录 `credentials.key`，0600）；非敏感 AI 配置写入 `server-settings.json`（0600），AI API Key 仍加密保存在 `credentials.enc`。任何响应与日志都不得包含密码、Cookie、Token 或 API Key。需要保存的凭据：WebDAV 密码（按来源 ID）、夸克 Cookie（按来源 ID）、AI API Key。
 3. **数据库兼容**：服务端打开/创建 `TINGYU_DATA_DIR/library.sqlite`，使用与桌面端相同的 schema（`PRAGMA user_version = 2`）；首次运行若文件不存在，使用 `library.Create` 创建；不得创建第二套 schema。
 4. **媒体流**：本地/远端统一走 `/stream`，Range 单区间语义参照 `internal/rangesrv/rangesrv.go`（`parseRange`/`contentType`）；远端使用 `sources.Manager.Resolve` 获取 URI 与请求头，绝不向客户端透传远端凭据。
-5. **封面**：只服务 `covers/` 内的内容寻址文件（`scan.IsCoverName` 命名规则），ETag/Cache-Control 语义固定。
+5. **封面**：优先服务 `covers/` 内的内容寻址文件（`scan.IsCoverName` 命名规则），ETag/Cache-Control 语义固定；`cover_art_path` 为空而 `cover_art_url` 为合法 `http/https` 地址时返回 `302 Found` 重定向到该地址（不代理下载）；否则 `404 cover_not_found`。
 6. **AI 配置**：内部键名与 `metadata.AISettings` 保持一致（`isEnabled`/`baseUrl`/`model`/`apiKey` 加密保存），仅在 HTTP 边界转换为 `snake_case` 并脱敏。
 7. **只读模式**：服务端支持环境变量 `TINGYU_READ_ONLY=1` 时可读不可写；所有写端点返回 `403 read_only`（或 `403 forbidden`），与桌面端只读语义一致。
 8. **日志**：不得记录 token、WebDAV 密码、夸克 Cookie、AI API Key、直链签名查询串。
+9. **内置 Web 端**：`client/internal/server/web` 通过 `//go:embed` 随服务端二进制发布，挂在 `/` 下（`/api/` 路径永不被静态文件吞掉）；响应带 CSP、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。
 
 ---
 

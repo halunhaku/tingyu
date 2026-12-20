@@ -1,8 +1,8 @@
 # Tingyu Server 部署指南（iStoreOS / Intel N150 + Tailscale + PassWall 2）
 
-适用环境：iStoreOS 软路由（x86_64，Intel N150），运行 `tingyu-server` 无头服务端，监听局域网 / Tailscale，供 Android 与桌面端远程访问曲库、播放音频流和使用 AI/歌词补全。
+适用环境：iStoreOS 软路由（x86_64，Intel N150），运行 `tingyu-server` 无头服务端，监听局域网 / Tailscale，供 Android 手机端、桌面三端（macOS / Linux / Windows）与内置 Web 管理端远程访问曲库、播放音频流、管理来源与使用免 AI / AI 歌词与元数据补全。
 
-接口契约见仓库根目录 `docs/server-api.md`。部署套件包含：
+接口契约见 [docs/server-api.md](../../docs/server-api.md)。部署套件包含：
 
 - `deploy/istoreos/tingyu-server.init`：procd init 脚本
 - `deploy/istoreos/tingyu-server.env.example`：环境变量样例
@@ -33,7 +33,7 @@ client/build/server/SHA256SUMS
 
 脚本使用 `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -tags tingyu_headless -trimpath -ldflags="-s -w -X main.version=..." -o build/server/tingyu-server-linux-<arch> ./cmd/tingyu-server`，版本号默认取 `git describe --tags --always --dirty`，也可用 `TINGYU_VERSION=v0.3.0` 覆盖。构建出的二进制不依赖路由器上的 Go 工具链或 C 库。
 
-> `cmd/tingyu-server` 由 Wave 2 实现；若该目录尚不存在，`go build` 会失败，属于预期。
+> `cmd/tingyu-server` 已在仓库中（`-tags tingyu_headless`）；推送 `server-v*` 标签时 `.github/workflows/server-release.yml` 会自动测试、交叉编译并发布 linux-amd64 / linux-arm64 静态二进制与 iStoreOS 部署文件。
 
 上传并安装：
 
@@ -103,16 +103,24 @@ ssh $ROUTER '
 
 ```
 /mnt/sda1/tingyu-data/
-├── library.sqlite      # 与桌面端兼容的曲库（PRAGMA user_version = 2）
-├── covers/             # 内容寻址封面缓存
-└── （服务端凭据/配置存储）  # WebDAV 密码、夸克 Cookie、AI 配置，使用 TINGYU_SECRET_KEY 加密
+├── library.sqlite       # 与桌面端兼容的曲库（PRAGMA user_version = 2，WAL 模式；可能伴随 -wal / -shm 文件）
+├── covers/              # 内容寻址封面缓存
+├── server-settings.json # 非敏感 AI 配置（启用开关、预设、Base URL、模型），0600 明文保存
+├── credentials.enc      # AES-256-GCM 加密凭据：WebDAV 密码 / 夸克 Cookie / AI API Key
+└── credentials.key      # 未设置 TINGYU_SECRET_KEY 时自动生成的本地密钥文件（0600）
 ```
+
+说明：
+
+- 服务端启动时会把数据目录收紧为 `0700`，凭据文件与密钥文件为 `0600`；若设置了 `TINGYU_SECRET_KEY`，则不生成 `credentials.key`，由环境变量派生加密密钥。生成密钥后不要随意更换，否则已有凭据无法解密。
+- `library.sqlite` 使用 WAL 模式（`synchronous=NORMAL`、`journal_size_limit=64 MiB`）以降低路由器闪存磨损；因此正在运行时可能同时看到 `library.sqlite-wal` / `library.sqlite-shm`。
 
 注意：
 
 1. 外接盘挂载要早于服务启动。`tingyu-server.init` 的 `START=99` 在大多数 fstab 挂载之后运行；若外接盘挂载较慢，确保服务启动时 `/mnt/sda1` 已挂载，**否则服务可能在 overlay 上新建空的 `/mnt/sda1/tingyu-data`**。启动前可用 `mountpoint -q /mnt/sda1 && echo mounted` 检查。procd 的 respawn 只能拉起崩溃进程，不能修正已写错位置的数据目录。
-2. 首次启动时数据目录为空，服务端会用 `library.Create` 创建空曲库（schema 版本 2），不会破坏已有桌面端曲库；若要把桌面端的 `library.sqlite` 和 `covers/` 迁移过来，先停服务，复制到该目录，再启动。
-3. 备份时先 `/etc/init.d/tingyu-server stop`，再整体打包数据目录（SQLite 与封面一起）：
+2. 首次启动时数据目录为空，服务端会用 `library.Create` 创建空曲库（schema 版本 2），不会破坏已有桌面端曲库。
+3. **仅推荐桌面 → 服务端单向迁移 `library.sqlite`**：停服务后把桌面端的 `library.sqlite`（如有 `-wal`/`-shm` 一并复制，或先退出桌面端让 SQLite 完成 checkpoint）与 `covers/` 复制到该目录，再启动服务端；不要在两端同时写同一份数据库，也不要把桌面端直接指向服务端数据目录当共享盘。日常多端共享请统一由桌面端 / Android 端以 `tingyu_server` 来源连接服务端 API。
+4. 备份时先 `/etc/init.d/tingyu-server stop`，再整体打包数据目录（SQLite、封面、配置、凭据与密钥一起）：
 
    ```bash
    ssh $ROUTER '
@@ -181,8 +189,9 @@ logread -f -e tingyu-server     # 或 logread -f | grep -i tingyu
 
 init 脚本说明：
 
-- 使用 OpenWrt `procd`（`USE_PROCD=1`，`START=99`，`STOP=10`），`/bin/sh -c ". /etc/tingyu-server/tingyu-server.env; exec /usr/bin/tingyu-server"` 读取环境变量后启动二进制。
-- 配置了 `procd_set_param respawn 3600 5 5`，进程异常退出会自动拉起。
+- 使用 OpenWrt `procd`（`USE_PROCD=1`，`START=99`，`STOP=10`），直接 `procd_set_param command /usr/bin/tingyu-server`，**不再用 root shell source env 文件**：脚本按白名单逐行解析 `TINGYU_*` 的 `KEY=VALUE`（支持 `#` 注释与单/双引号），通过 `procd_set_param env` 传给进程。
+- 配置了 `procd_set_param respawn 3600 5 5`，进程异常退出会自动拉起；若 `TINGYU_DATA_DIR` 的父目录不存在（外接盘未挂载）或落在 `/tmp`、`/overlay`、`/root` 等易失/小容量分区，会在 `logread` 输出警告。
+- 配置了 `procd_set_param term_timeout 15`：停机时先取消上下文、给 HTTP 3 秒排空再强制关闭，并给后台任务 / SQLite 4 秒收尾，避免 procd 默认 5 秒即 `SIGKILL`。
 - 修改 `tingyu-server.env` 后需手动 `/etc/init.d/tingyu-server restart`。
 
 ### 防火墙与监听
@@ -303,6 +312,9 @@ TOKEN="<你的 TINGYU_AUTH_TOKEN>"
 ```bash
 curl -sS "$BASE/api/v1/health"
 # 期望：{"status":"ok"}
+
+# HEAD 同样支持（返回相同状态与头，不发送正文）
+curl -sS -I "$BASE/api/v1/health"
 ```
 
 ### 6.2 带 Token 查系统信息与曲库
@@ -410,4 +422,36 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/settings/ai"
 ```
 
-全部通过后，即可在 Android/桌面端把服务地址填为 `http://100.x.y.z:8787`（或 MagicDNS 地址），Token 填 `TINGYU_AUTH_TOKEN`。
+全部通过后，即可在 Android 手机端 / 桌面三端把服务地址填为 `http://100.x.y.z:8787`（或 MagicDNS 地址）、Token 填 `TINGYU_AUTH_TOKEN`，或直接用浏览器打开下一节的 Web 端。
+
+---
+
+## 7. 内置 Web 管理端与试听播放器
+
+服务端内置一套暗色「静室」风格的 Web 管理端，静态资源通过 `//go:embed` 打包在同一个二进制里，无需额外部署：
+
+- 打开方式：浏览器访问 `http://<路由IP或Tailscale IP>:8787/`（局域网或 Tailscale 均可；经 Tailscale 时流量由 WireGuard 加密）。
+- 登录：首次打开输入 `TINGYU_AUTH_TOKEN`（页面标题「进入静室」），校验通过后令牌保存在浏览器 localStorage，可在页面内退出登录清空。
+- 页面：概览、曲库、专辑、艺术家、歌单、音乐来源、AI 元数据补全；底部常驻试听播放器（封面、进度、播放队列、歌词抽屉、自动匹配歌词与 LRC 编辑保存），补全或手动编辑后队列信息同步刷新。
+- 移动端：布局适配窄屏与安全区，手机浏览器也能直接管理和试听。
+- 安全响应头：内置页面返回 `Content-Security-Policy`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
+
+---
+
+## 8. 夸克授权、免 AI 补全与手动编辑
+
+### 8.1 夸克扫码与手机 Cookie 推送
+
+- **Web 端扫码**：在「音乐来源」中新建或重新登录夸克，手机夸克 App 扫码确认后，Cookie 直接保存在软路由并加密落盘（`credentials.enc`）；任何 API 响应都不返回 Cookie。
+- **Android 手机推送**：在手机端「听屿服务端远程管理中心」中可用夸克 App 一键授权 / WebView 登录 / 导入 Cookie，再通过 `POST /api/v1/sources/quark/cookie` 把 Cookie 推送到软路由，并在手机上选择要同步的音乐目录。
+
+### 8.2 免 AI 多源批量匹配
+
+- Web 端曲库页的「匹配歌曲信息」或接口 `POST /api/v1/enrich/batch`（可选 `limit` / `source_id`）会启动后台异步任务 `enrich_batch`，逐首调用免 AI 多源匹配（QQ 音乐 / 网易云 / 酷狗 / LRCLIB 等）并写回歌名、歌手、专辑、封面与歌词；可在任务列表取消，已写入结果保留。
+- 同一任务在 Android 远程管理中心也可发起与查看进度。
+
+### 8.3 手动编辑歌曲信息与歌词搜索
+
+- Web 端曲目编辑弹窗与 `PATCH /api/v1/tracks/{id}` 可手动覆盖歌名、歌手、专辑、`cover_art_url`；`cover_art_url` 须为 `http/https` 地址或空串，非空时会清空旧本地封面并让 `/api/v1/tracks/{id}/cover` 返回 `302` 重定向到新地址。
+- 歌词搜索 `GET /api/v1/lyrics/search` 并发查询四个来源，单个来源失败不阻塞其他来源；Web 端与 Android 远程曲目均支持搜索候选、预览与保存。
+- 完整字段与错误码见 [docs/server-api.md](../../docs/server-api.md)。
