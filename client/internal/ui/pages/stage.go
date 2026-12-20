@@ -18,6 +18,106 @@ type stageView struct {
 	scrub   model.Scrubber
 }
 
+// stageMetrics adapts the stage layout from standard desktop windows up to
+// wide/fullscreen displays (1080p/1440p/4K) while preserving the 1200x800
+// reference proportions.
+type stageMetrics struct {
+	contentWidth   float32
+	topBarWidth    float32
+	sidePad        float32
+	gap            float32
+	leftWidth      float32
+	coverSize      float32
+	lyricActivePx  float32
+	lyricNormalPx  float32
+	lyricBarHeight float32
+	lyricRowHeight float32
+	lyricLines     int
+	lyricBefore    int
+	upNextRows     int
+}
+
+func computeStageMetrics(sz ui.Size) stageMetrics {
+	w, h := sz.Width, sz.Height
+	if w <= 0 {
+		w = 1200
+	}
+	if h <= 0 {
+		h = 800
+	}
+
+	sidePad := tokens.StagePadding
+	if w < 1000 {
+		sidePad = tokens.Space32
+	}
+	avail := w - sidePad*2
+	if avail < 640 {
+		avail = max(320, w-tokens.Space32*2)
+	}
+
+	m := stageMetrics{
+		contentWidth:   avail,
+		topBarWidth:    avail,
+		sidePad:        sidePad,
+		gap:            tokens.StageContentGap,
+		leftWidth:      tokens.StageCoverMax,
+		lyricActivePx:  22,
+		lyricNormalPx:  15,
+		lyricBarHeight: 26,
+		lyricRowHeight: 34,
+		lyricLines:     8,
+		lyricBefore:    3,
+		upNextRows:     3,
+	}
+
+	// Wide / fullscreen desktop displays (e.g. 1920x1080, 2560x1440, 4K):
+	// cap and center the stage so cover, lyrics, and up-next stay balanced
+	// instead of stretching 1800px+ across the screen.
+	if w >= 1560 {
+		const maxContent float32 = 1380
+		const maxTopBar float32 = 1520
+		if m.contentWidth > maxContent {
+			m.contentWidth = maxContent
+		}
+		if m.topBarWidth > maxTopBar {
+			m.topBarWidth = maxTopBar
+		}
+		if w >= 2100 && h >= 1150 {
+			m.leftWidth = 480
+			m.gap = 96
+			m.lyricActivePx = 28
+			m.lyricNormalPx = 18
+			m.lyricBarHeight = 32
+			m.lyricRowHeight = 44
+			m.lyricLines = 11
+			m.lyricBefore = 4
+			m.upNextRows = 4
+		} else {
+			m.leftWidth = 440
+			m.gap = 88
+			m.lyricActivePx = 26
+			m.lyricNormalPx = 17
+			m.lyricBarHeight = 30
+			m.lyricRowHeight = 40
+			m.lyricLines = 10
+			m.lyricBefore = 4
+			m.upNextRows = 3
+		}
+	}
+
+	// Keep the left column proportionate on narrower windows too.
+	maxLeft := m.contentWidth * 0.44
+	if maxLeft > 180 && m.leftWidth > maxLeft {
+		m.leftWidth = maxLeft
+	}
+	cover := min(m.leftWidth, h-360)
+	if cover < 180 {
+		cover = 180
+	}
+	m.coverSize = cover
+	return m
+}
+
 func stageState(s *model.State) *stageView {
 	if v, ok := s.Transient("stage").(*stageView); ok {
 		return v
@@ -98,59 +198,74 @@ func Stage(d components.Design, s *model.State) {
 				},
 			}, 0)
 		})
+		layoutMemo := ui.NewMemo(func() stageMetrics {
+			return computeStageMetrics(sizeReader.Get())
+		})
 		root.Children(func() {
-			stageTopBar(d, s, track)
-			if track == nil {
-				components.Empty(d, components.IconMusic, "未在播放", "从曲库中选一首歌开始播放。", func() {
-					d.PrimaryButton("去曲库").OnClick(func() { s.OpenPage(model.PageLibrary) })
+			ui.Dynamic(func() {
+				m := layoutMemo.Get()
+				stageTopBar(d, s, track, m)
+				if track == nil {
+					components.Empty(d, components.IconMusic, "未在播放", "从曲库中选一首歌开始播放。", func() {
+						d.PrimaryButton("去曲库").OnClick(func() { s.OpenPage(model.PageLibrary) })
+					})
+					return
+				}
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Grow(1),
+					style.Padding(tokens.Space24, m.sidePad, tokens.Space40, m.sidePad),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+				).Children(func() {
+					ui.Row().Style(
+						style.Width(m.contentWidth),
+						style.Height(style.Fill),
+						style.Gap(m.gap),
+						style.Align(style.Center),
+					).Children(func() {
+						stageLeftColumn(d, s, v, track, m, rawFrom, tinted)
+						stageRightColumn(d, s, m)
+					})
 				})
-				return
-			}
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.Grow(1),
-				style.Padding(tokens.Space24, tokens.StagePadding, tokens.Space40, tokens.StagePadding),
-				style.Gap(tokens.StageContentGap),
-				style.Align(style.Center),
-			).Children(func() {
-				stageLeftColumn(d, s, v, track, sizeReader, rawFrom, tinted)
-				stageRightColumn(d, s)
 			})
 		})
 	})
 }
 
-func stageTopBar(d components.Design, s *model.State, track *library.Track) {
-	ui.Row().Style(style.Width(style.Fill), style.Height(tokens.StageTopBar), style.Padding(0, tokens.StagePadding), style.Gap(tokens.Space8), style.Align(style.Center)).Children(func() {
-		back := d.GlassIconButton(components.IconBack, 34, tokens.IconCompact, d.P.TextSecondary, "返回")
-		back.Tooltip("关闭（Esc）")
-		back.OnClick(s.CloseStage)
-		ui.Box().Style(style.Width(tokens.Space6))
-		d.Text(tokens.Overline, "正在播放").Style(style.TextColor(d.P.TextTertiary))
-		ui.Spacer()
-		if track == nil {
-			return
-		}
-		label := "收藏"
-		icon := components.IconHeart
-		color := d.P.TextSecondary
-		if track.IsFavorite {
-			label = "取消收藏"
-			icon = components.IconHeartOn
-			color = d.P.Accent
-		}
-		fav := d.GlassIconButton(icon, 34, tokens.IconCompact, color, label)
-		fav.OnClick(func() {
-			s.ToggleFavorite(*track)
+func stageTopBar(d components.Design, s *model.State, track *library.Track, m stageMetrics) {
+	ui.Row().Style(style.Width(style.Fill), style.Height(tokens.StageTopBar), style.Padding(0, m.sidePad), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(m.topBarWidth), style.Height(tokens.StageTopBar), style.Gap(tokens.Space8), style.Align(style.Center)).Children(func() {
+			back := d.GlassIconButton(components.IconBack, 34, tokens.IconCompact, d.P.TextSecondary, "返回")
+			back.Tooltip("关闭（Esc）")
+			back.OnClick(s.CloseStage)
+			ui.Box().Style(style.Width(tokens.Space6))
+			d.Text(tokens.Overline, "正在播放").Style(style.TextColor(d.P.TextTertiary))
+			ui.Spacer()
+			if track == nil {
+				return
+			}
+			label := "收藏"
+			icon := components.IconHeart
+			color := d.P.TextSecondary
+			if track.IsFavorite {
+				label = "取消收藏"
+				icon = components.IconHeartOn
+				color = d.P.Accent
+			}
+			fav := d.GlassIconButton(icon, 34, tokens.IconCompact, color, label)
+			fav.OnClick(func() {
+				s.ToggleFavorite(*track)
+			})
+			match := d.GlassIconButton(components.IconSearch, 34, tokens.IconCompact, d.P.TextSecondary, "匹配歌曲与歌词")
+			match.Tooltip("匹配歌曲与歌词…")
+			match.OnClick(func() {
+				s.OpenMatch(*track)
+			})
+			closeStage := d.GlassIconButton(components.IconClose, 34, tokens.IconCompact, d.P.TextSecondary, "关闭舞台")
+			closeStage.Tooltip("关闭（Esc）")
+			closeStage.OnClick(s.CloseStage)
 		})
-		match := d.GlassIconButton(components.IconSearch, 34, tokens.IconCompact, d.P.TextSecondary, "匹配歌曲与歌词")
-		match.Tooltip("匹配歌曲与歌词…")
-		match.OnClick(func() {
-			s.OpenMatch(*track)
-		})
-		closeStage := d.GlassIconButton(components.IconClose, 34, tokens.IconCompact, d.P.TextSecondary, "关闭舞台")
-		closeStage.Tooltip("关闭（Esc）")
-		closeStage.OnClick(s.CloseStage)
 	})
 }
 
@@ -158,38 +273,28 @@ func stageIconButton(d components.Design, icon *ui.SVG, color style.Color, size 
 	return d.GhostIconButton(icon, size, size*0.52, color, label)
 }
 
-func stageLeftColumn(d components.Design, s *model.State, v *stageView, track *library.Track, sizeReader ui.Reader[ui.Size], glow style.Color, tinted bool) {
-	coverSizeMemo := ui.NewMemo(func() float32 {
-		cs := min(tokens.StageCoverMax, sizeReader.Get().Height-360)
-		if cs < 180 {
-			cs = 180
+func stageLeftColumn(d components.Design, s *model.State, v *stageView, track *library.Track, m stageMetrics, glow style.Color, tinted bool) {
+	ui.Column().Style(style.Width(m.leftWidth), style.Gap(0), style.Align(style.Start)).Children(func() {
+		shadows := []style.BoxShadow{
+			{X: 0, Y: 30, Blur: 64, Spread: -18, Color: style.RGBA(0, 0, 0, 0.45)},
+			{X: 0, Y: 8, Blur: 20, Spread: -6, Color: style.RGBA(0, 0, 0, 0.25)},
 		}
-		return cs
-	})
-	ui.Column().Style(style.Width(tokens.StageCoverMax), style.Gap(0), style.Align(style.Start)).Children(func() {
-		ui.Dynamic(func() {
-			coverSize := coverSizeMemo.Get()
-			shadows := []style.BoxShadow{
-				{X: 0, Y: 30, Blur: 64, Spread: -18, Color: style.RGBA(0, 0, 0, 0.45)},
-				{X: 0, Y: 8, Blur: 20, Spread: -6, Color: style.RGBA(0, 0, 0, 0.25)},
+		if tinted {
+			glowAlpha := float32(0.24)
+			if d.P.Dark {
+				glowAlpha = 0.34
 			}
-			if tinted {
-				glowAlpha := float32(0.24)
-				if d.P.Dark {
-					glowAlpha = 0.34
-				}
-				shadows = append(shadows, style.BoxShadow{X: 0, Y: 20, Blur: 52, Spread: -14, Color: glow.Alpha(glowAlpha)})
-			}
-			components.Cover(d, s, track.CoverArtPath, coverSize, d.Radius(tokens.RadiusLG)).Style(
-				style.Shadow(shadows[0], shadows[1:]...),
-				ui.Animate(&ui.Transition{
-					Match:     components.CoverMatch{ID: track.ID},
-					Position:  true,
-					Size:      true,
-					Animation: ui.Animation{Duration: tokens.DurationStage, Ease: ui.EaseOut},
-				}),
-			)
-		})
+			shadows = append(shadows, style.BoxShadow{X: 0, Y: 20, Blur: 52, Spread: -14, Color: glow.Alpha(glowAlpha)})
+		}
+		components.Cover(d, s, track.CoverArtPath, m.coverSize, d.Radius(tokens.RadiusLG)).Style(
+			style.Shadow(shadows[0], shadows[1:]...),
+			ui.Animate(&ui.Transition{
+				Match:     components.CoverMatch{ID: track.ID},
+				Position:  true,
+				Size:      true,
+				Animation: ui.Animation{Duration: tokens.DurationStage, Ease: ui.EaseOut},
+			}),
+		)
 		ui.Box().Style(style.Height(tokens.Space24))
 		d.Text(tokens.Display, track.Title).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true), style.TextAlign(style.Start))
 		ui.Box().Style(style.Height(tokens.Space6))
@@ -218,13 +323,13 @@ func stageLeftColumn(d components.Design, s *model.State, v *stageView, track *l
 			}
 		})
 		ui.Box().Style(style.Height(tokens.Space24))
-		stageProgress(d, s, v, track)
+		stageProgress(d, s, v, track, m.leftWidth)
 		ui.Box().Style(style.Height(tokens.Space20))
-		stageControls(d, s)
+		stageControls(d, s, m.leftWidth)
 	})
 }
 
-func stageProgress(d components.Design, s *model.State, v *stageView, track *library.Track) {
+func stageProgress(d components.Design, s *model.State, v *stageView, track *library.Track, width float32) {
 	seekFrac := ui.NewSignal(0.0)
 	currentEnd := func() float64 {
 		duration := s.Player().Snapshot.Duration
@@ -255,7 +360,7 @@ func stageProgress(d components.Design, s *model.State, v *stageView, track *lib
 		}
 	})
 
-	slider = ui.SliderBase(seekFrac, 0.0, 1.0).Style(style.Width(tokens.StageCoverMax), style.Height(24), style.Padding(0, 6, 0, 6)).Label("播放进度")
+	slider = ui.SliderBase(seekFrac, 0.0, 1.0).Style(style.Width(width), style.Height(24), style.Padding(0, 6, 0, 6)).Label("播放进度")
 	ui.Effect(func() {
 		_ = seekFrac.Get()
 		slider.Repaint()
@@ -299,7 +404,7 @@ func stageProgress(d components.Design, s *model.State, v *stageView, track *lib
 		}
 	})
 
-	ui.Row().Style(style.Width(tokens.StageCoverMax)).Children(func() {
+	ui.Row().Style(style.Width(width)).Children(func() {
 		tokens.Tabular(ui.Text(func() string {
 			_ = s.PlayerVersion()
 			if v.pressed {
@@ -319,8 +424,8 @@ func stageProgress(d components.Design, s *model.State, v *stageView, track *lib
 	})
 }
 
-func stageControls(d components.Design, s *model.State) {
-	ui.Row().Style(style.Width(tokens.StageCoverMax), style.Gap(tokens.Space20), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+func stageControls(d components.Design, s *model.State, width float32) {
+	ui.Row().Style(style.Width(width), style.Gap(tokens.Space20), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		shuffleLabel := func() string {
 			_ = s.PlayerVersion()
 			return "随机播放：" + model.ShuffleLabel(s.Shuffle())
@@ -459,7 +564,7 @@ func stageControls(d components.Design, s *model.State) {
 	})
 }
 
-func stageRightColumn(d components.Design, s *model.State) {
+func stageRightColumn(d components.Design, s *model.State, m stageMetrics) {
 	ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.Justify(style.Center), style.Gap(0)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 			d.Text(tokens.Overline, "歌词").Style(style.TextColor(d.P.TextTertiary))
@@ -467,13 +572,13 @@ func stageRightColumn(d components.Design, s *model.State) {
 			d.Text(tokens.NumSm, "LRC · 行级").Style(style.TextColor(d.P.TextTertiary))
 		})
 		ui.Box().Style(style.Height(tokens.Space20))
-		stageLyricWindow(d, s)
+		stageLyricWindow(d, s, m)
 		ui.Box().Style(style.Height(tokens.Space24))
-		stageUpNext(d, s)
+		stageUpNext(d, s, m)
 	})
 }
 
-func stageLyricWindow(d components.Design, s *model.State) {
+func stageLyricWindow(d components.Design, s *model.State, m stageMetrics) {
 	ui.Dynamic(func() {
 		_ = s.PlayerVersion()
 		_, lyrics, ok := s.CurrentLyrics()
@@ -483,7 +588,7 @@ func stageLyricWindow(d components.Design, s *model.State) {
 			return
 		}
 		if len(lyrics.Lines) == 0 {
-			ui.Text(lyrics.Plain).Style(style.FontSize(15), style.LineHeight(1.9), style.TextColor(d.P.TextSecondary))
+			ui.Text(lyrics.Plain).Style(style.FontSize(m.lyricNormalPx), style.LineHeight(1.9), style.TextColor(d.P.TextSecondary))
 			return
 		}
 		position := s.Player().Snapshot.Position
@@ -493,30 +598,30 @@ func stageLyricWindow(d components.Design, s *model.State) {
 		}
 		first := 0
 		if current > 0 {
-			first = max(0, current-3)
+			first = max(0, current-m.lyricBefore)
 		}
-		last := min(len(lyrics.Lines), first+8)
+		last := min(len(lyrics.Lines), first+m.lyricLines)
 		for i := first; i < last; i++ {
 			line := lyrics.Lines[i]
 			if i == current {
-				row := ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space12), style.Align(style.Center), style.Padding(tokens.Space6, 0, tokens.Space6, 0))
+				row := ui.Row().Style(style.Width(style.Fill), style.Gap(tokens.Space12), style.Align(style.Center), style.Padding(tokens.Space8, 0, tokens.Space8, 0))
 				row.Children(func() {
 					ui.Box().Style(
 						style.Width(3),
-						style.Height(26),
+						style.Height(m.lyricBarHeight),
 						style.Radius(1.5),
 						style.Background(d.P.Accent),
 						style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 10, Spread: 0, Color: d.P.Accent.Alpha(0.55)}),
 					)
 					if s.LyricsMode() == model.LyricsWords && model.WordsAvailable(line) {
-						stageWordLine(d, line, position)
+						stageWordLine(d, line, position, m.lyricActivePx)
 						return
 					}
 					d.Text(tokens.LyricActive, line.Text).Style(
-						style.FontSize(22),
+						style.FontSize(m.lyricActivePx),
 						style.FontWeight(700),
-						style.LineHeight(1.45),
-						style.LetterSpacing(-0.2),
+						style.LineHeight(1.42),
+						style.LetterSpacing(-0.3),
 						style.TextColor(d.P.TextPrimary),
 						style.SingleLine(true),
 					)
@@ -528,32 +633,40 @@ func stageLyricWindow(d components.Design, s *model.State) {
 			if dist < 0 {
 				dist = -dist
 			}
-			alpha := float32(0.85)
+			alpha := float32(0.82)
 			if current >= 0 {
 				switch {
 				case i < current && dist == 1:
-					alpha = 0.82
+					alpha = 0.72
+				case i < current && dist == 2:
+					alpha = 0.54
 				case i < current:
-					alpha = 0.67
+					alpha = 0.38
 				case dist == 1:
-					alpha = 1
+					alpha = 0.92
 				case dist == 2:
-					alpha = 0.87
-				default:
 					alpha = 0.74
+				case dist == 3:
+					alpha = 0.56
+				default:
+					alpha = 0.40
 				}
 			}
 			row := ui.Row().Style(
 				style.Width(style.Fill),
 				style.Padding(0, tokens.Space12, 0, tokens.Space16),
 				style.Align(style.Center),
-				style.Height(34),
+				style.Height(m.lyricRowHeight),
 				style.Radius(d.Radius(tokens.RadiusSM)),
 				style.Cursor(style.CursorPointer),
 				style.Hover(style.Background(d.P.Hover)),
 			)
 			row.Children(func() {
-				d.Text(tokens.Lyric, line.Text).Style(style.TextColor(d.P.TextSecondary.Alpha(alpha)), style.SingleLine(true))
+				d.Text(tokens.Lyric, line.Text).Style(
+					style.FontSize(m.lyricNormalPx),
+					style.TextColor(d.P.TextSecondary.Alpha(alpha)),
+					style.SingleLine(true),
+				)
 			})
 			if lyrics.Synced {
 				row.Focusable()
@@ -567,21 +680,21 @@ func stageLyricWindow(d components.Design, s *model.State) {
 	})
 }
 
-func stageWordLine(d components.Design, line model.LyricLine, pos time.Duration) {
+func stageWordLine(d components.Design, line model.LyricLine, pos time.Duration, fontSize float32) {
 	spans := make([]ui.Span, 0, len(line.Words))
 	for _, word := range line.Words {
 		progress := model.WordProgress(word, pos)
 		spans = append(spans, ui.Span{
 			Text: word.Text,
-			Style: style.Of(style.FontSize(18),
-				style.FontWeight(600),
+			Style: style.Of(style.FontSize(fontSize),
+				style.FontWeight(700),
 				style.TextColor(tokens.Mix(d.P.TextSecondary, d.P.Accent, progress))),
 		})
 	}
-	ui.Spans(spans).Style(style.LineHeight(1.55), style.Wrap(true), style.Grow(1))
+	ui.Spans(spans).Style(style.LineHeight(1.48), style.Wrap(true), style.Grow(1))
 }
 
-func stageUpNext(d components.Design, s *model.State) {
+func stageUpNext(d components.Design, s *model.State, m stageMetrics) {
 	cardBg := style.RGBA(255, 255, 255, 0.48)
 	if d.P.Dark {
 		cardBg = style.RGBA(255, 255, 255, 0.05)
@@ -608,12 +721,12 @@ func stageUpNext(d components.Design, s *model.State) {
 			})
 			ui.Box().Style(style.Height(tokens.Space2))
 			shown := 0
-			for i := index + 1; i < len(queue) && shown < 3; i++ {
+			for i := index + 1; i < len(queue) && shown < m.upNextRows; i++ {
 				i := i
 				track := queue[i]
 				row := ui.Row().Style(
 					style.Width(style.Fill),
-					style.Height(36),
+					style.Height(38),
 					style.Padding(0, tokens.Space8, 0, tokens.Space6),
 					style.Gap(tokens.Space10),
 					style.Radius(d.Radius(tokens.RadiusSM)),
@@ -628,8 +741,12 @@ func stageUpNext(d components.Design, s *model.State) {
 					components.TrackContextMenu(m, s, track)
 				})
 				row.Children(func() {
-					components.Cover(d, s, track.CoverArtPath, 26, d.Radius(tokens.RadiusXS))
-					d.Text(tokens.Label, track.Title).Style(style.TextColor(d.P.TextPrimary), style.Grow(1), style.SingleLine(true))
+					components.Cover(d, s, track.CoverArtPath, 28, d.Radius(tokens.RadiusXS))
+					d.Text(tokens.Label, track.Title).Style(style.TextColor(d.P.TextPrimary), style.SingleLine(true))
+					if track.Artist != "" {
+						d.Text(tokens.Small, "· "+track.Artist).Style(style.TextColor(d.P.TextTertiary), style.SingleLine(true))
+					}
+					ui.Spacer()
 					d.Text(tokens.NumSm, model.FormatDuration(track.Duration)).Style(style.TextColor(d.P.TextTertiary))
 				})
 				shown++
