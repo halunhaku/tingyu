@@ -60,6 +60,13 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        create("fast") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            isMinifyEnabled = false
+            matchingFallbacks += listOf("release", "debug")
+        }
     }
 
     compileOptions {

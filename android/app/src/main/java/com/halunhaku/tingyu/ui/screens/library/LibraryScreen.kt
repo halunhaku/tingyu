@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.db.AlbumSummary
 import com.halunhaku.tingyu.data.db.ArtistSummary
 import com.halunhaku.tingyu.data.db.PlaylistWithCount
@@ -62,6 +60,7 @@ import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
+import com.halunhaku.tingyu.ui.components.TingyuSquareCoverArt
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
 import com.halunhaku.tingyu.ui.components.TingyuLoadingSkeleton
 import com.halunhaku.tingyu.ui.components.TingyuTrackRow
@@ -74,6 +73,7 @@ import com.halunhaku.tingyu.ui.screens.common.TingyuSegmentedTabs
 import com.halunhaku.tingyu.ui.screens.common.TingyuTextInputDialog
 import com.halunhaku.tingyu.ui.screens.common.collectUiList
 import com.halunhaku.tingyu.ui.screens.common.playShuffled
+import com.halunhaku.tingyu.ui.screens.common.rememberActiveTrackState
 import com.halunhaku.tingyu.ui.screens.common.rememberNotifier
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
@@ -248,7 +248,7 @@ private fun TracksTab(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
 
     val tracksFlow = remember(repository, sortByTitle) {
         if (sortByTitle) repository.observeTracksByTitle() else repository.observeTracksByDateAdded()
@@ -314,14 +314,18 @@ private fun TracksTab(
                             .padding(horizontal = TingyuSpace.Space4),
                         contentPadding = PaddingValues(bottom = TingyuSpace.Space8),
                     ) {
-                        itemsIndexed(state.items, key = { _, track -> track.id }) { index, track ->
+                        itemsIndexed(
+                            state.items,
+                            key = { _, track -> track.id },
+                            contentType = { _, _ -> "track" },
+                        ) { index, track ->
                             TingyuTrackRow(
                                 track = track,
                                 onClick = { controller.playQueue(state.items, index) },
                                 onLongClick = { onTrackAction(track) },
                                 onMoreClick = { onTrackAction(track) },
-                                isCurrentTrack = playback.currentTrack?.id == track.id,
-                                isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
+                                isCurrentTrack = activeTrack.currentTrackId == track.id,
+                                isPlaying = activeTrack.isPlaying && activeTrack.currentTrackId == track.id,
                             )
                         }
                     }
@@ -371,7 +375,11 @@ private fun AlbumsTab(
                     horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space12),
                     verticalArrangement = Arrangement.spacedBy(TingyuSpace.Space16),
                 ) {
-                    gridItems(state.items, key = { album -> "${album.name}\u0000${album.artist}" }) { album ->
+                    gridItems(
+                        state.items,
+                        key = { album -> "${album.name}\u0000${album.artist}" },
+                        contentType = { "album" },
+                    ) { album ->
                         AlbumGridCard(album = album, onClick = { onOpenAlbum(album.name, album.artist) })
                     }
                 }
@@ -393,15 +401,11 @@ private fun AlbumGridCard(
             .clickable(onClick = onClick)
             .padding(bottom = TingyuSpace.Space4),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val coverSize = maxWidth
-            TingyuCoverArt(
-                model = album.coverArtPath ?: album.coverArtUrl,
-                size = coverSize,
-                cornerRadius = TingyuRadii.MD,
-                contentDescription = "${album.name} 封面",
-            )
-        }
+        TingyuSquareCoverArt(
+            model = album.coverArtPath ?: album.coverArtUrl,
+            cornerRadius = TingyuRadii.MD,
+            contentDescription = "${album.name} 封面",
+        )
         Spacer(Modifier.height(TingyuSpace.Space8))
         Text(
             text = album.name,
@@ -463,7 +467,11 @@ private fun ArtistsTab(
                         bottom = TingyuSpace.Space8,
                     ),
                 ) {
-                    items(state.items, key = { it.name }) { artist ->
+                    items(
+                        state.items,
+                        key = { it.name },
+                        contentType = { "artist" },
+                    ) { artist ->
                         ArtistRow(artist = artist, onClick = { onOpenArtist(artist.name) })
                     }
                 }
@@ -529,7 +537,7 @@ private fun FavoritesTab(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
 
     val favoritesFlow = remember(repository) { repository.observeFavorites() }
     val holder = collectUiList(favoritesFlow)
@@ -586,14 +594,18 @@ private fun FavoritesTab(
                             .padding(horizontal = TingyuSpace.Space4),
                         contentPadding = PaddingValues(bottom = TingyuSpace.Space8),
                     ) {
-                        itemsIndexed(state.items, key = { _, track -> track.id }) { index, track ->
+                        itemsIndexed(
+                            state.items,
+                            key = { _, track -> track.id },
+                            contentType = { _, _ -> "track" },
+                        ) { index, track ->
                             TingyuTrackRow(
                                 track = track,
                                 onClick = { controller.playQueue(state.items, index) },
                                 onLongClick = { onTrackAction(track) },
                                 onMoreClick = { onTrackAction(track) },
-                                isCurrentTrack = playback.currentTrack?.id == track.id,
-                                isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
+                                isCurrentTrack = activeTrack.currentTrackId == track.id,
+                                isPlaying = activeTrack.isPlaying && activeTrack.currentTrackId == track.id,
                             )
                         }
                     }
@@ -672,7 +684,11 @@ private fun PlaylistsTab(
                             bottom = TingyuSpace.Space8,
                         ),
                     ) {
-                        items(state.items, key = { it.id }) { playlist ->
+                        items(
+                            state.items,
+                            key = { it.id },
+                            contentType = { "playlist" },
+                        ) { playlist ->
                             PlaylistRow(
                                 playlist = playlist,
                                 onClick = { onOpenPlaylist(playlist.id) },

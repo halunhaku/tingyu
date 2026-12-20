@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        enableHighRefreshRate()
         requestNotificationPermissionOnce()
 
         val container = (application as TingyuApplication).container
@@ -44,6 +45,35 @@ class MainActivity : ComponentActivity() {
             ApplySystemBarContrast(darkTheme)
             TingyuTheme(darkTheme = darkTheme) {
                 TingyuApp(container)
+            }
+        }
+    }
+
+    /**
+     * Explicitly request the highest refresh rate mode matching the panel's
+     * current resolution (e.g. 120Hz on the Xiaomi 14 Ultra) so the window is
+     * not left on a lower/default mode. Safe to call on every device: any
+     * missing display/mode API is ignored.
+     */
+    private fun enableHighRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
             }
         }
     }

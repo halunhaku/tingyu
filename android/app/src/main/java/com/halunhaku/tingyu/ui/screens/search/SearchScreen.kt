@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
@@ -61,6 +60,7 @@ import com.halunhaku.tingyu.ui.screens.common.TingyuPageHeader
 import com.halunhaku.tingyu.ui.screens.common.TingyuSectionLabel
 import com.halunhaku.tingyu.ui.screens.common.collectUiList
 import com.halunhaku.tingyu.ui.screens.common.formatTotalDuration
+import com.halunhaku.tingyu.ui.screens.common.rememberActiveTrackState
 import com.halunhaku.tingyu.ui.screens.common.tingyuFieldColors
 import com.halunhaku.tingyu.ui.screens.library.TrackActionSheet
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
@@ -81,7 +81,7 @@ fun SearchScreen(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
 
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<TrackEntity>?>(null) }
@@ -210,14 +210,18 @@ fun SearchScreen(
                                     item(key = "header-songs") {
                                         TingyuSectionLabel("歌曲 · ${songs.size}")
                                     }
-                                    itemsIndexed(songs, key = { _, track -> "song-${track.id}" }) { index, track ->
+                                    itemsIndexed(
+                                        songs,
+                                        key = { _, track -> "song-${track.id}" },
+                                        contentType = { _, _ -> "track" },
+                                    ) { index, track ->
                                         TingyuTrackRow(
                                             track = track,
                                             onClick = { controller.playQueue(songs, index) },
                                             onLongClick = { actionTrack = track },
                                             onMoreClick = { actionTrack = track },
-                                            isCurrentTrack = playback.currentTrack?.id == track.id,
-                                            isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
+                                            isCurrentTrack = activeTrack.currentTrackId == track.id,
+                                            isPlaying = activeTrack.isPlaying && activeTrack.currentTrackId == track.id,
                                             modifier = Modifier.padding(horizontal = TingyuSpace.Space4),
                                         )
                                     }
@@ -226,7 +230,11 @@ fun SearchScreen(
                                     item(key = "header-albums") {
                                         TingyuSectionLabel("专辑 · ${albumMatches.size}")
                                     }
-                                    items(albumMatches, key = { "album-${it.album}\u0000${it.artist}" }) { track ->
+                                    items(
+                                        albumMatches,
+                                        key = { "album-${it.album}\u0000${it.artist}" },
+                                        contentType = { "album" },
+                                    ) { track ->
                                         val count = items.count { it.album == track.album && it.artist == track.artist }
                                         SearchAlbumRow(
                                             album = track.album,
@@ -241,7 +249,11 @@ fun SearchScreen(
                                     item(key = "header-artists") {
                                         TingyuSectionLabel("艺术家 · ${artists.size}")
                                     }
-                                    items(artists, key = { "artist-${it.artist}" }) { track ->
+                                    items(
+                                        artists,
+                                        key = { "artist-${it.artist}" },
+                                        contentType = { "artist" },
+                                    ) { track ->
                                         val count = items.count { it.artist == track.artist }
                                         SearchArtistRow(
                                             artist = track.artist,
@@ -281,7 +293,7 @@ private fun SearchIdleContent(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
 
     val recentFlow = remember(repository) { repository.observeRecentlyPlayed() }
     val recentHolder = collectUiList(recentFlow)
@@ -308,14 +320,18 @@ private fun SearchIdleContent(
                     item(key = "header-recent") {
                         TingyuSectionLabel("最近播放")
                     }
-                    itemsIndexed(recentState.items, key = { _, track -> "recent-${track.id}" }) { index, track ->
+                    itemsIndexed(
+                        recentState.items,
+                        key = { _, track -> "recent-${track.id}" },
+                        contentType = { _, _ -> "track" },
+                    ) { index, track ->
                         TingyuTrackRow(
                             track = track,
                             onClick = { controller.playQueue(recentState.items, index) },
                             onLongClick = { onTrackAction(track) },
                             onMoreClick = { onTrackAction(track) },
-                            isCurrentTrack = playback.currentTrack?.id == track.id,
-                            isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
+                            isCurrentTrack = activeTrack.currentTrackId == track.id,
+                            isPlaying = activeTrack.isPlaying && activeTrack.currentTrackId == track.id,
                             modifier = Modifier.padding(horizontal = TingyuSpace.Space4),
                         )
                     }
@@ -338,7 +354,7 @@ private fun LibraryOverviewContent(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
 
     val tracksFlow = remember(repository) { repository.observeTracksByTitle() }
     val holder = collectUiList(tracksFlow)
@@ -387,14 +403,18 @@ private fun LibraryOverviewContent(
                     item(key = "header-all-songs") {
                         TingyuSectionLabel("全部歌曲")
                     }
-                    itemsIndexed(tracks, key = { _, track -> "overview-${track.id}" }) { index, track ->
+                    itemsIndexed(
+                        tracks,
+                        key = { _, track -> "overview-${track.id}" },
+                        contentType = { _, _ -> "track" },
+                    ) { index, track ->
                         TingyuTrackRow(
                             track = track,
                             onClick = { controller.playQueue(tracks, index) },
                             onLongClick = { onTrackAction(track) },
                             onMoreClick = { onTrackAction(track) },
-                            isCurrentTrack = playback.currentTrack?.id == track.id,
-                            isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
+                            isCurrentTrack = activeTrack.currentTrackId == track.id,
+                            isPlaying = activeTrack.isPlaying && activeTrack.currentTrackId == track.id,
                             modifier = Modifier.padding(horizontal = TingyuSpace.Space4),
                         )
                     }

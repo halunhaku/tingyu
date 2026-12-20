@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -116,6 +117,57 @@ fun TingyuCoverArt(
 }
 
 /**
+ * Square cover that fills the width of its slot.
+ *
+ * Equivalent to `TingyuCoverArt` at the slot's width, but without wrapping a
+ * `BoxWithConstraints` (`SubcomposeLayout`) around every card: the square is
+ * resolved by a plain `fillMaxWidth().aspectRatio(1f)` modifier, so scrolling
+ * a grid of albums never triggers a second subcomposition per card.
+ */
+@Composable
+fun TingyuSquareCoverArt(
+    model: Any?,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = TingyuRadii.MD,
+    contentDescription: String? = null,
+    decodeSizePx: Int = 480,
+) {
+    val colors = LocalTingyuColors.current
+    val context = LocalContext.current
+    val resolvedModel = remember(model, context) { resolveCoverModel(context, model) }
+    val imageRequest = remember(resolvedModel, decodeSizePx, context) {
+        if (resolvedModel == null || (resolvedModel is String && resolvedModel.isBlank())) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(resolvedModel)
+                .size(decodeSizePx, decodeSizePx)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(colors.coverPlaceholder),
+        contentAlignment = Alignment.Center,
+    ) {
+        CoverPlaceholderGlyph(colors.textTertiary)
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/**
  * Content-addressed covers are stored as bare file names under
  * `filesDir/covers`; remote covers are URLs. Map bare names to a local [File]
  * so Coil can load both kinds through the same model slot.
@@ -166,6 +218,8 @@ fun TingyuTrackRow(
 ) {
     val colors = LocalTingyuColors.current
     val titleColor = if (isCurrentTrack) colors.accent else colors.textPrimary
+    val subtitle = remember(track.artist, track.album) { subtitleFor(track) }
+    val durationLabel = remember(track.durationMs) { formatDurationMs(track.durationMs) }
     val stateText = when {
         !isCurrentTrack -> null
         isPlaying -> "播放中"
@@ -218,7 +272,7 @@ fun TingyuTrackRow(
                     Spacer(Modifier.width(TingyuSpace.Space4))
                 }
                 Text(
-                    text = subtitleFor(track),
+                    text = subtitle,
                     style = TingyuType.Small,
                     color = if (isCurrentTrack) colors.accent else colors.textSecondary,
                     maxLines = 1,
@@ -229,7 +283,7 @@ fun TingyuTrackRow(
         if (showDuration) {
             Spacer(Modifier.width(TingyuSpace.Space8))
             Text(
-                text = formatDurationMs(track.durationMs),
+                text = durationLabel,
                 style = TingyuType.Num,
                 color = colors.textTertiary,
                 maxLines = 1,

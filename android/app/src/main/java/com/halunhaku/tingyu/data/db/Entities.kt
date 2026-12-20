@@ -1,5 +1,6 @@
 package com.halunhaku.tingyu.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -43,6 +44,7 @@ const val SYNC_STATUS_NOT_SYNCED = "未同步"
         Index(value = ["date_added", "id"], name = "idx_tracks_sort_added"),
     ],
 )
+@Immutable
 data class TrackEntity(
     @PrimaryKey
     @ColumnInfo(name = "id")
@@ -106,6 +108,7 @@ data class TrackEntity(
         Index(value = ["kind"], name = "idx_sources_kind"),
     ],
 )
+@Immutable
 data class MusicSourceEntity(
     @PrimaryKey
     @ColumnInfo(name = "id")

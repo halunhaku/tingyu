@@ -88,6 +88,8 @@ import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuMotion
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuType
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -159,7 +161,21 @@ enum class TingyuTab(
 fun TingyuApp(container: AppContainer) {
     val colors = LocalTingyuColors.current
     val navController = rememberNavController()
-    val playback by container.playbackController.state.collectAsStateWithLifecycle()
+    val playbackController = container.playbackController
+    val hasTrack by remember(playbackController) {
+        playbackController.state
+            .map { it.currentTrack != null }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = playbackController.state.value.currentTrack != null,
+    )
+    val playbackError by remember(playbackController) {
+        playbackController.state
+            .map { it.error }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = playbackController.state.value.error,
+    )
     val snackbarHostState = remember { SnackbarHostState() }
     val appScope = rememberCoroutineScope()
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -176,7 +192,6 @@ fun TingyuApp(container: AppContainer) {
     val selectedTab = TingyuTab.entries.firstOrNull { it.route == currentRoute } ?: TingyuTab.LIBRARY
 
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val hasTrack = playback.currentTrack != null
 
     LaunchedEffect(hasTrack) {
         if (!hasTrack) showNowPlaying = false
@@ -214,10 +229,8 @@ fun TingyuApp(container: AppContainer) {
                             TingyuNavHost(navController = navController, container = container)
                         }
                         if (hasTrack && !imeVisible) {
-                            MiniPlayerBar(
-                                playback = playback,
-                                onTogglePlay = { container.playbackController.togglePlayPause() },
-                                onSkipNext = { container.playbackController.skipNext() },
+                            MiniPlayerSlot(
+                                container = container,
                                 onClick = { showNowPlaying = true },
                             )
                         }
@@ -263,10 +276,8 @@ fun TingyuApp(container: AppContainer) {
                                 TingyuNavHost(navController = navController, container = container)
                             }
                             if (hasTrack && !imeVisible) {
-                                MiniPlayerBar(
-                                    playback = playback,
-                                    onTogglePlay = { container.playbackController.togglePlayPause() },
-                                    onSkipNext = { container.playbackController.skipNext() },
+                                MiniPlayerSlot(
+                                    container = container,
                                     onClick = { showNowPlaying = true },
                                 )
                             }
@@ -276,10 +287,10 @@ fun TingyuApp(container: AppContainer) {
 
                 // Playback error bar (hidden while the Now Playing stage is
                 // open; the stage renders its own copy below the top bar).
-                val playbackError = playback.error
-                if (playbackError != null && !showNowPlaying) {
+                val error = playbackError
+                if (error != null && !showNowPlaying) {
                     PlaybackErrorBar(
-                        error = playbackError,
+                        error = error,
                         onRetry = {
                             container.playbackController.clearError()
                             container.playbackController.play()
@@ -363,6 +374,21 @@ fun TingyuApp(container: AppContainer) {
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerSlot(
+    container: AppContainer,
+    onClick: () -> Unit,
+) {
+    val playback by container.playbackController.state.collectAsStateWithLifecycle()
+    if (playback.currentTrack == null) return
+    MiniPlayerBar(
+        playback = playback,
+        onTogglePlay = { container.playbackController.togglePlayPause() },
+        onSkipNext = { container.playbackController.skipNext() },
+        onClick = onClick,
+    )
 }
 
 @Composable

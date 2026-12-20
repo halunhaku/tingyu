@@ -1,5 +1,6 @@
 package com.halunhaku.tingyu.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
  * Aggregated album group for the Albums grid and detail header.
  * Mirrors library.AlbumSummary on the desktop client.
  */
+@Immutable
 data class AlbumSummary(
     val name: String,
     val artist: String,
@@ -25,6 +27,7 @@ data class AlbumSummary(
  * Aggregated artist group for the Artists grid.
  * Mirrors library.ArtistSummary on the desktop client.
  */
+@Immutable
 data class ArtistSummary(
     val name: String,
     val trackCount: Int,
@@ -329,6 +332,7 @@ interface SourceDao {
 }
 
 /** One playlist row plus its live track count, as the playlist list shows it. */
+@Immutable
 data class PlaylistWithCount(
     val id: String,
     val name: String,

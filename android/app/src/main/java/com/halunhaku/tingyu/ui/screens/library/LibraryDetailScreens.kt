@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
@@ -42,6 +41,7 @@ import com.halunhaku.tingyu.ui.screens.common.TingyuChipButton
 import com.halunhaku.tingyu.ui.screens.common.collectUiList
 import com.halunhaku.tingyu.ui.screens.common.formatTotalDuration
 import com.halunhaku.tingyu.ui.screens.common.playShuffled
+import com.halunhaku.tingyu.ui.screens.common.rememberActiveTrackState
 import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuSpace
@@ -60,7 +60,7 @@ fun AlbumDetailScreen(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
     var actionTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     val tracksFlow = remember(repository, album, artist) { repository.observeByAlbum(album, artist) }
@@ -102,8 +102,8 @@ fun AlbumDetailScreen(
                     }
                     DetailTrackList(
                         tracks = tracks,
-                        playbackTrackId = playback.currentTrack?.id,
-                        isPlaying = playback.isPlaying,
+                        playbackTrackId = activeTrack.currentTrackId,
+                        isPlaying = activeTrack.isPlaying,
                         header = {
                             DetailHero(
                                 coverModel = coverModel,
@@ -144,7 +144,7 @@ fun ArtistDetailScreen(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
     var actionTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     val tracksFlow = remember(repository, artist) { repository.observeByArtist(artist) }
@@ -181,8 +181,8 @@ fun ArtistDetailScreen(
                     val meta = "${albumCount} 张专辑 · ${tracks.size} 首曲目 · ${formatTotalDuration(totalSeconds)}"
                     DetailTrackList(
                         tracks = tracks,
-                        playbackTrackId = playback.currentTrack?.id,
-                        isPlaying = playback.isPlaying,
+                        playbackTrackId = activeTrack.currentTrackId,
+                        isPlaying = activeTrack.isPlaying,
                         header = {
                             DetailHero(
                                 coverModel = coverModel,
@@ -223,7 +223,7 @@ fun PlaylistDetailScreen(
     val colors = LocalTingyuColors.current
     val repository = container.libraryRepository
     val controller = container.playbackController
-    val playback by controller.state.collectAsStateWithLifecycle()
+    val activeTrack by rememberActiveTrackState(controller)
     var actionTrack by remember { mutableStateOf<TrackEntity?>(null) }
     var actionIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -279,8 +279,8 @@ fun PlaylistDetailScreen(
                         val meta = "${tracks.size} 首曲目 · ${formatTotalDuration(totalSeconds)}"
                         DetailTrackList(
                             tracks = tracks,
-                            playbackTrackId = playback.currentTrack?.id,
-                            isPlaying = playback.isPlaying,
+                            playbackTrackId = activeTrack.currentTrackId,
+                            isPlaying = activeTrack.isPlaying,
                             header = {
                                 DetailHero(
                                     coverModel = coverModel,
@@ -338,7 +338,11 @@ private fun DetailTrackList(
         item(key = "detail-hero") {
             header()
         }
-        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+        itemsIndexed(
+            tracks,
+            key = { _, track -> track.id },
+            contentType = { _, _ -> "track" },
+        ) { index, track ->
             TingyuTrackRow(
                 track = track,
                 onClick = { onTrackClick(index) },

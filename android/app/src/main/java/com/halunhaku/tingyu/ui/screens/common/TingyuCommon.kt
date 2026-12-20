@@ -49,6 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.data.repository.LibraryRepository
 import com.halunhaku.tingyu.data.repository.Timestamps
@@ -86,6 +89,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 // ---- Composition locals shared by the whole UI shell ----------------------
@@ -171,6 +176,36 @@ fun <T> collectUiList(flow: Flow<List<T>>, vararg keys: Any?): UiListHolder<T> {
     val retry = remember { { retryCount += 1 } }
     return remember(state, retry) { UiListHolder(state, retry) }
 }
+
+// ---- Playback play-state isolation ----------------------------------------
+
+/**
+ * Only the two playback fields a track list row actually renders.
+ *
+ * Collecting the full [com.halunhaku.tingyu.domain.model.PlaybackState] in a
+ * screen observes `positionMs`/`durationMs` ticks (4-5 Hz while playing) and
+ * recomposes the whole screen and every visible list row. Mapping the flow to
+ * this tiny immutable snapshot with `distinctUntilChanged` keeps those ticks
+ * out of the list screens entirely.
+ */
+@Immutable
+data class ActiveTrackState(
+    val currentTrackId: String? = null,
+    val isPlaying: Boolean = false,
+)
+
+@Composable
+fun rememberActiveTrackState(controller: PlaybackController): State<ActiveTrackState> =
+    remember(controller) {
+        controller.state
+            .map { ActiveTrackState(it.currentTrack?.id, it.isPlaying) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = ActiveTrackState(
+            currentTrackId = controller.state.value.currentTrack?.id,
+            isPlaying = controller.state.value.isPlaying,
+        ),
+    )
 
 // ---- Buttons, badges, tabs ------------------------------------------------
 
