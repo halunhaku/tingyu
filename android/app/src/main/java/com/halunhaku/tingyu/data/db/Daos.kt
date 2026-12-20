@@ -144,6 +144,14 @@ interface TrackDao {
     @Query("SELECT COUNT(*) FROM tracks WHERE source_id = :sourceId")
     suspend fun countBySource(sourceId: String): Int
 
+    @Query(
+        """
+        SELECT DISTINCT cover_art_path FROM tracks
+        WHERE cover_art_path IS NOT NULL AND cover_art_path != ''
+        """,
+    )
+    suspend fun referencedCoverPaths(): List<String>
+
     // ---- Search -----------------------------------------------------------
 
     @Query(

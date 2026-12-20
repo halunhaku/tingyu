@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
@@ -95,6 +96,7 @@ fun SourcesScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
     var showTingyuServerDialog by remember { mutableStateOf(false) }
+    var editTingyuTarget by remember { mutableStateOf<MusicSourceEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<MusicSourceEntity?>(null) }
 
     fun startSync(source: MusicSourceEntity) {
@@ -197,6 +199,13 @@ fun SourcesScreen(
                                     progress = syncProgress[source.id],
                                     onSync = { startSync(source) },
                                     onDelete = { deleteTarget = source },
+                                    onEdit = if (
+                                        SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER
+                                    ) {
+                                        { editTingyuTarget = source }
+                                    } else {
+                                        null
+                                    },
                                     onManage = if (
                                         SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER
                                     ) {
@@ -266,6 +275,17 @@ fun SourcesScreen(
         )
     }
 
+    editTingyuTarget?.let { target ->
+        TingyuServerEditDialog(
+            container = container,
+            source = target,
+            onDismiss = { editTingyuTarget = null },
+            onUpdated = {
+                notifier("已更新服务端地址/Token，曲库保持不变")
+            },
+        )
+    }
+
     deleteTarget?.let { target ->
         TingyuConfirmDialog(
             title = "删除来源",
@@ -291,6 +311,7 @@ private fun SourceCard(
     progress: SyncProgress?,
     onSync: () -> Unit,
     onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onManage: (() -> Unit)? = null,
 ) {
     val colors = LocalTingyuColors.current
@@ -395,14 +416,29 @@ private fun SourceCard(
                 )
             }
         }
-        if (onManage != null) {
+        if (onManage != null || onEdit != null) {
             Spacer(Modifier.height(TingyuSpace.Space10))
-            TingyuChipButton(
-                label = "管理",
-                icon = Icons.Filled.Settings,
-                onClick = onManage,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space8),
+            ) {
+                if (onEdit != null) {
+                    TingyuChipButton(
+                        label = "编辑地址 / Token",
+                        icon = Icons.Filled.Edit,
+                        onClick = onEdit,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (onManage != null) {
+                    TingyuChipButton(
+                        label = "管理",
+                        icon = Icons.Filled.Settings,
+                        onClick = onManage,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }

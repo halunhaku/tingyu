@@ -36,8 +36,23 @@ object PlaybackErrorMapper {
      * Pure HTTP status classification. Kept separate so every branch is unit
      * tested without constructing an Android/Media3 exception.
      */
-    fun mapHttpCode(httpCode: Int, isQuark: Boolean): PlaybackError {
+    fun mapHttpCode(httpCode: Int, isQuark: Boolean, isTingyuServer: Boolean = false): PlaybackError {
         return when {
+            httpCode == 422 -> PlaybackError(
+                kind = PlaybackErrorKind.LINK_EXPIRED,
+                message = "软路由服务端无法从上游来源获取音频（HTTP 422）：请到软路由服务中心重新登录上游来源",
+                httpCode = httpCode,
+            )
+            httpCode == 403 && isTingyuServer -> PlaybackError(
+                kind = PlaybackErrorKind.SERVER_REJECTED,
+                message = "软路由服务端当前为只读模式（HTTP 403）：无法写入或播放受限操作",
+                httpCode = httpCode,
+            )
+            httpCode == 401 && isTingyuServer -> PlaybackError(
+                kind = PlaybackErrorKind.LINK_EXPIRED,
+                message = "软路由访问令牌无效或已过期（HTTP 401）：请到来源中更新服务端 Token",
+                httpCode = httpCode,
+            )
             httpCode == 401 || httpCode == 403 || httpCode == 412 -> {
                 val message = if (isQuark) {
                     "夸克直链已失效或没有访问权限（HTTP $httpCode）：请重新获取链接"
@@ -76,27 +91,31 @@ object PlaybackErrorMapper {
     }
 
     /** Maps a Media3 [PlaybackException] including its HTTP cause chain. */
-    fun mapPlaybackException(error: PlaybackException, isQuark: Boolean): PlaybackError {
+    fun mapPlaybackException(
+        error: PlaybackException,
+        isQuark: Boolean,
+        isTingyuServer: Boolean = false,
+    ): PlaybackError {
         val httpCode = findHttpCode(error) ?: httpCodeFromMessage(error)
         if (httpCode != null && httpCode >= 400) {
-            return mapHttpCode(httpCode, isQuark)
+            return mapHttpCode(httpCode, isQuark, isTingyuServer)
         }
-        val fromCode = mapErrorCode(error.errorCode, httpCode, isQuark)
+        val fromCode = mapErrorCode(error.errorCode, httpCode, isQuark, isTingyuServer)
         if (fromCode.kind != PlaybackErrorKind.UNKNOWN) return fromCode
         val cause = error.cause
         if (cause != null && cause !== error) {
-            val mappedCause = map(cause, isQuark)
+            val mappedCause = map(cause, isQuark, isTingyuServer)
             if (mappedCause.kind != PlaybackErrorKind.UNKNOWN) return mappedCause
         }
         return fromCode
     }
 
     /** Maps any throwable (resolver failure, ExoPlayer error, direct IO error). */
-    fun map(error: Throwable, isQuark: Boolean): PlaybackError {
-        if (error is PlaybackException) return mapPlaybackException(error, isQuark)
-        findHttpCode(error)?.let { return mapHttpCode(it, isQuark) }
+    fun map(error: Throwable, isQuark: Boolean, isTingyuServer: Boolean = false): PlaybackError {
+        if (error is PlaybackException) return mapPlaybackException(error, isQuark, isTingyuServer)
+        findHttpCode(error)?.let { return mapHttpCode(it, isQuark, isTingyuServer) }
         httpCodeFromMessage(error)?.let { code ->
-            if (code >= 400) return mapHttpCode(code, isQuark)
+            if (code >= 400) return mapHttpCode(code, isQuark, isTingyuServer)
         }
         if (error is HttpDataSource.HttpDataSourceException) {
             val cause = error.cause
@@ -125,10 +144,11 @@ object PlaybackErrorMapper {
         errorCode: Int,
         httpCode: Int? = null,
         isQuark: Boolean = false,
+        isTingyuServer: Boolean = false,
     ): PlaybackError = when (errorCode) {
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
             if (httpCode != null) {
-                mapHttpCode(httpCode, isQuark)
+                mapHttpCode(httpCode, isQuark, isTingyuServer)
             } else {
                 PlaybackError(
                     kind = PlaybackErrorKind.SERVER_REJECTED,

@@ -375,3 +375,61 @@ data class ServerAiEnrichResponse(
     val applied: Boolean = false,
     val result: ServerAiEnrichResult? = null,
 )
+
+// ---- Manual metadata edit / no-AI enrichment -----------------------------
+
+@Serializable
+data class ServerEnrichResponse(
+    val track: ServerTrack,
+    val result: ServerAiEnrichResult = ServerAiEnrichResult(),
+)
+
+@Serializable
+data class ServerEnrichBatchResult(
+    val total: Int = 0,
+    val attempted: Int = 0,
+    val changed: Int = 0,
+    val covers: Int = 0,
+    val lyrics: Int = 0,
+    val skipped: Int = 0,
+    val failed: Int = 0,
+    val offline: Int = 0,
+    val message: String = "",
+)
+
+// ---- Multi-source lyrics search ------------------------------------------
+
+@Serializable
+data class ServerLyricsSearchQuery(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("duration_ms")
+    val durationMs: Long = 0,
+)
+
+@Serializable
+data class ServerLyricsCandidate(
+    val provider: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("cover_url")
+    val coverUrl: String = "",
+    @SerialName("source_id")
+    val sourceId: String = "",
+    @SerialName("duration_ms")
+    val durationMs: Long = 0,
+    val score: Int = 0,
+    val note: String = "",
+    val text: String = "",
+)
+
+@Serializable
+data class ServerLyricsSearchResponse(
+    val query: ServerLyricsSearchQuery = ServerLyricsSearchQuery(),
+    val items: List<ServerLyricsCandidate> = emptyList(),
+    @SerialName("failed_sources")
+    val failedSources: List<String> = emptyList(),
+    val total: Int = 0,
+)

@@ -99,9 +99,12 @@ import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.domain.model.LrcLine
 import com.halunhaku.tingyu.domain.model.PlaybackState
+import com.halunhaku.tingyu.domain.model.SourceKind
+import com.halunhaku.tingyu.sources.SourceOperationException
 import com.halunhaku.tingyu.domain.model.RepeatMode
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
+import com.halunhaku.tingyu.ui.screens.common.EditRemoteTrackDialog
 import com.halunhaku.tingyu.ui.screens.common.PlaybackErrorBar
 import com.halunhaku.tingyu.ui.screens.common.PlaylistPickerPanel
 import com.halunhaku.tingyu.ui.screens.common.TingyuBadge
@@ -173,7 +176,11 @@ fun NowPlayingScreen(
     var showLyricsSearch by remember { mutableStateOf(false) }
     var lyricsTab by remember { mutableStateOf(LyricsSearchTab.SEARCH) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showEdit by remember { mutableStateOf(false) }
     var busyAi by remember { mutableStateOf(false) }
+    val isRemoteServerTrack = SourceKind.fromWire(
+        sources.firstOrNull { it.id == track.sourceId }?.kind.orEmpty(),
+    ) == SourceKind.TINGYU_SERVER
 
     val anySheetOpen = showQueue || showLyricsSearch || showAddToPlaylist
     BackHandler(enabled = !anySheetOpen) { onDismissState.value() }
@@ -329,16 +336,40 @@ fun NowPlayingScreen(
                                 menuOpen = false
                                 busyAi = true
                                 scope.launch {
-                                    container.enrichCoordinator.enrichWithAi(track)
-                                        .onSuccess { result ->
-                                            applyEnrichResult(repository, track, result)
-                                            notifier("AI 识别完成：${result.provider}")
-                                        }
-                                        .onFailure { notifier("AI 识别失败：${it.message ?: "未知错误"}") }
+                                    if (isRemoteServerTrack) {
+                                        container.sourceCoordinator.enrichRemoteTrackAi(track)
+                                            .onSuccess { notifier("服务端 AI 识别完成") }
+                                            .onFailure { error ->
+                                                val code = (error as? SourceOperationException)?.code
+                                                notifier(
+                                                    if (code == "ai_not_configured") {
+                                                        "服务端未配置 AI：请先到软路由服务中心配置"
+                                                    } else {
+                                                        "AI 识别失败：${error.message ?: "未知错误"}"
+                                                    },
+                                                )
+                                            }
+                                    } else {
+                                        container.enrichCoordinator.enrichWithAi(track)
+                                            .onSuccess { result ->
+                                                applyEnrichResult(repository, track, result)
+                                                notifier("AI 识别完成：${result.provider}")
+                                            }
+                                            .onFailure { notifier("AI 识别失败：${it.message ?: "未知错误"}") }
+                                    }
                                     busyAi = false
                                 }
                             },
                         )
+                        if (isRemoteServerTrack) {
+                            DropdownMenuItem(
+                                text = { Text("编辑歌曲信息", style = TingyuType.Body, color = colors.textPrimary) },
+                                onClick = {
+                                    menuOpen = false
+                                    showEdit = true
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("加入歌单", style = TingyuType.Body, color = colors.textPrimary) },
                             onClick = {
@@ -420,6 +451,18 @@ fun NowPlayingScreen(
             onRemove = { controller.removeFromQueue(it) },
             onMove = { from, to -> controller.moveQueueItem(from, to) },
             onDismiss = { showQueue = false },
+        )
+    }
+
+    if (showEdit) {
+        EditRemoteTrackDialog(
+            container = container,
+            track = track,
+            onDismiss = { showEdit = false },
+            onSaved = {
+                showEdit = false
+                notifier("歌曲信息已更新并同步到本机")
+            },
         )
     }
 

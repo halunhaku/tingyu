@@ -301,6 +301,36 @@ class PlaceholderSourceCoordinator(
         token: String,
     ): Result<MusicSourceEntity> = notImplemented("addTingyuServerSource")
 
+    override suspend fun updateTingyuServerSource(
+        sourceId: String,
+        baseUrl: String,
+        token: String?,
+    ): Result<MusicSourceEntity> = notImplemented("updateTingyuServerSource")
+
+    override suspend fun enrichRemoteTrack(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+    ): Result<TrackEntity> = notImplemented("enrichRemoteTrack")
+
+    override suspend fun enrichRemoteTrackAi(track: TrackEntity): Result<TrackEntity> =
+        notImplemented("enrichRemoteTrackAi")
+
+    override suspend fun updateRemoteTrack(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+        coverArtUrl: String?,
+    ): Result<TrackEntity> = notImplemented("updateRemoteTrack")
+
+    override suspend fun searchRemoteLyrics(
+        track: TrackEntity,
+        includeText: Boolean,
+    ): Result<List<com.halunhaku.tingyu.domain.model.LyricsCandidate>> =
+        Result.success(emptyList())
+
     override suspend fun fetchRemoteLyrics(track: TrackEntity): Result<String?> =
         Result.success(null)
 

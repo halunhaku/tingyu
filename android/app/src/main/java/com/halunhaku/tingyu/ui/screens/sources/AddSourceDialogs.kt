@@ -555,6 +555,178 @@ fun TingyuServerSourceDialog(
     }
 }
 
+/**
+ * In-place editor for an existing `tingyu_server` source: updates the server
+ * base URL and/or rotates the encrypted bearer token without deleting the
+ * source or losing the local library.
+ */
+@Composable
+fun TingyuServerEditDialog(
+    container: AppContainer,
+    source: MusicSourceEntity,
+    onDismiss: () -> Unit,
+    onUpdated: (MusicSourceEntity) -> Unit,
+) {
+    val colors = LocalTingyuColors.current
+    val scope = rememberCoroutineScope()
+    var baseUrl by remember(source.id) { mutableStateOf(source.webdavUrl.orEmpty()) }
+    var token by remember(source.id) { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var resultMessage by remember { mutableStateOf<String?>(null) }
+    var resultIsError by remember { mutableStateOf(false) }
+    val busy = testing || saving
+
+    Dialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        TingyuFormDialogShell(onDismiss = onDismiss) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(TingyuSpace.Space20),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "编辑听屿服务端",
+                        style = TingyuType.H3,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TingyuIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "关闭编辑听屿服务端对话框",
+                        onClick = onDismiss,
+                        enabled = !saving,
+                        tint = colors.textSecondary,
+                    )
+                }
+                Spacer(Modifier.height(TingyuSpace.Space4))
+                Text(
+                    text = "原地更新服务端地址或访问令牌，保留已有曲目与歌单映射。",
+                    style = TingyuType.Small,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.height(TingyuSpace.Space12))
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = {
+                        baseUrl = it
+                        resultMessage = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("服务器地址") },
+                    placeholder = {
+                        Text(
+                            "http://100.x.y.z:8787 或 http://tingyu-router:8787",
+                            style = TingyuType.Small,
+                            color = colors.textTertiary,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    colors = tingyuFieldColors(),
+                )
+                Spacer(Modifier.height(TingyuSpace.Space8))
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = {
+                        token = it
+                        resultMessage = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("新访问令牌（Bearer Token）") },
+                    placeholder = {
+                        Text(
+                            "留空则保持当前已保存的 Token 不变",
+                            style = TingyuType.Small,
+                            color = colors.textTertiary,
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    colors = tingyuFieldColors(),
+                )
+                val message = resultMessage
+                if (!message.isNullOrBlank()) {
+                    Spacer(Modifier.height(TingyuSpace.Space8))
+                    Text(
+                        text = message,
+                        style = TingyuType.Small,
+                        color = if (resultIsError) colors.danger else colors.success,
+                    )
+                }
+                Spacer(Modifier.height(TingyuSpace.Space16))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(TingyuSpace.Space8),
+                ) {
+                    TingyuChipButton(
+                        label = if (testing) "测试中…" else "测试连接",
+                        enabled = !busy && baseUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            resultMessage = null
+                            testing = true
+                            scope.launch {
+                                val effectiveToken = token.trim().takeIf { it.isNotEmpty() }
+                                    ?: container.credentialStore.getTingyuServerToken(source.id).orEmpty()
+                                container.sourceCoordinator
+                                    .testTingyuServer(baseUrl.trim(), effectiveToken)
+                                    .onSuccess { info ->
+                                        resultIsError = false
+                                        val version = formatTingyuServerVersion(info.version)
+                                        resultMessage = "连接成功：服务端 $version · 曲库 ${info.counts.tracks} 首"
+                                    }
+                                    .onFailure {
+                                        resultIsError = true
+                                        resultMessage = "连接失败：${it.message ?: "未知错误"}"
+                                    }
+                                testing = false
+                            }
+                        },
+                    )
+                    TingyuChipButton(
+                        label = if (saving) "保存中…" else "保存修改",
+                        filled = true,
+                        enabled = !busy && baseUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            resultMessage = null
+                            saving = true
+                            scope.launch {
+                                container.sourceCoordinator
+                                    .updateTingyuServerSource(
+                                        sourceId = source.id,
+                                        baseUrl = baseUrl.trim(),
+                                        token = token.trim().takeIf { it.isNotEmpty() },
+                                    )
+                                    .onSuccess { updated ->
+                                        saving = false
+                                        onUpdated(updated)
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        saving = false
+                                        resultIsError = true
+                                        resultMessage = "保存失败：${it.message ?: "未知错误"}"
+                                    }
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(TingyuSpace.Space8))
+            }
+        }
+    }
+}
+
 // ---- Quark wizard ---------------------------------------------------------
 
 private sealed interface QrStatus {

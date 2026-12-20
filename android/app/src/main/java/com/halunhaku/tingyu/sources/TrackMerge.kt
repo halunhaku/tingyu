@@ -17,8 +17,11 @@ object TrackMerge {
         existing: TrackEntity,
         incoming: ScannedTrack,
         authoritativeRemote: Boolean,
+        preserveFavorite: Boolean = false,
     ): TrackEntity {
-        if (authoritativeRemote) return mergeAuthoritativeRemote(existing, incoming)
+        if (authoritativeRemote) {
+            return mergeAuthoritativeRemote(existing, incoming, preserveFavorite)
+        }
 
         var merged = existing.copy(
             duration = if (incoming.duration > 0.0) incoming.duration else existing.duration,
@@ -74,6 +77,7 @@ object TrackMerge {
     private fun mergeAuthoritativeRemote(
         existing: TrackEntity,
         incoming: ScannedTrack,
+        preserveFavorite: Boolean,
     ): TrackEntity = existing.copy(
         title = incoming.title.ifBlank { existing.title },
         artist = incoming.artist,
@@ -94,7 +98,9 @@ object TrackMerge {
         coverArtPath = incoming.coverArtPath,
         coverArtUrl = incoming.coverArtUrl,
         lyrics = existing.lyrics?.takeIf { it.isNotBlank() } ?: incoming.lyrics,
-        isFavorite = incoming.isFavorite,
+        // A pending offline favorite toggle must not be overwritten by the
+        // stale server value the pull just returned.
+        isFavorite = if (preserveFavorite) existing.isFavorite else incoming.isFavorite,
         dateAdded = incoming.dateAdded?.takeIf { it.isNotBlank() } ?: existing.dateAdded,
         playCount = incoming.playCount ?: existing.playCount,
         lastPlayedAt = incoming.lastPlayedAt,

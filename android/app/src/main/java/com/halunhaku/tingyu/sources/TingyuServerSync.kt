@@ -11,13 +11,17 @@ import com.halunhaku.tingyu.domain.model.ServerAiEnrichResponse
 import com.halunhaku.tingyu.domain.model.ServerAiSettings
 import com.halunhaku.tingyu.domain.model.ServerDeletePlaylistResponse
 import com.halunhaku.tingyu.domain.model.ServerDeleteSourceResponse
+import com.halunhaku.tingyu.domain.model.ServerEnrichResponse
 import com.halunhaku.tingyu.domain.model.ServerInfo
 import com.halunhaku.tingyu.domain.model.ServerJob
+import com.halunhaku.tingyu.domain.model.ServerLyricsSearchResponse
 import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerQuarkCookieResponse
 import com.halunhaku.tingyu.domain.model.ServerQuarkFolder
 import com.halunhaku.tingyu.domain.model.ServerSource
+import com.halunhaku.tingyu.domain.model.ServerTrack
 import com.halunhaku.tingyu.domain.model.SourceKind
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +102,7 @@ class TingyuServerSync(
     longHttpClient: OkHttpClient = httpClient,
     private val playlistMappings: PlaylistMappingStore = InMemoryPlaylistMappingStore(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val outbox: PendingSyncOutbox = PendingSyncOutbox(InMemoryOutboxStorage()),
     private val logger: (String, Throwable?) -> Unit = { message, error ->
         Log.w(TAG, message, error)
     },
@@ -246,6 +251,54 @@ class TingyuServerSync(
         clientForSource(localSourceId).enrichTrackAi(remoteTrackId, apply).getOrThrow()
     }
 
+    suspend fun enrichTrack(
+        localSourceId: String,
+        remoteTrackId: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+    ): Result<ServerEnrichResponse> = sourceResult {
+        clientForSource(localSourceId)
+            .enrichTrack(remoteTrackId, title, artist, album)
+            .getOrThrow()
+    }
+
+    suspend fun patchTrack(
+        localSourceId: String,
+        remoteTrackId: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverArtUrl: String? = null,
+    ): Result<ServerTrack> = sourceResult {
+        clientForSource(localSourceId)
+            .patchTrack(remoteTrackId, title, artist, album, coverArtUrl)
+            .getOrThrow()
+    }
+
+    suspend fun startEnrichBatch(
+        localSourceId: String,
+        limit: Int = 0,
+        remoteSourceId: String? = null,
+    ): Result<ServerJob> = sourceResult {
+        clientForSource(localSourceId)
+            .startEnrichBatch(limit, remoteSourceId)
+            .getOrThrow()
+    }
+
+    suspend fun searchLyrics(
+        localSourceId: String,
+        title: String,
+        artist: String = "",
+        album: String = "",
+        durationMs: Long = 0L,
+        includeText: Boolean = false,
+    ): Result<ServerLyricsSearchResponse> = sourceResult {
+        clientForSource(localSourceId)
+            .searchLyrics(title, artist, album, durationMs, includeText)
+            .getOrThrow()
+    }
+
     suspend fun startBatchAiEnrich(
         localSourceId: String,
         tagsOnly: Boolean = false,
@@ -254,13 +307,176 @@ class TingyuServerSync(
         clientForSource(localSourceId).startBatchAiEnrich(tagsOnly, limit).getOrThrow()
     }
 
+    // ---- Pending outbox ----------------------------------------------------
+
+    fun pendingFavoriteRemoteTrackIds(sourceId: String): Set<String> =
+        outbox.pendingFavoriteRemoteTrackIds(sourceId)
+
+    fun pendingOutboxOps(sourceId: String): List<PendingOutboxOp> = outbox.pendingForSource(sourceId)
+
+    /**
+     * Replays queued remote writes before a library pull. Runs before
+     * [SourceCoordinatorImpl.syncSource] scans the server so failed offline
+     * edits are not overwritten by stale server rows.
+     */
+    suspend fun flushOutbox(sourceId: String): Int {
+        if (outbox.pendingForSource(sourceId).isEmpty()) return 0
+        val client = try {
+            clientForSource(sourceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger("听屿服务端离线写回队列无法建立连接：${e.message ?: "未知错误"}", e)
+            return 0
+        }
+        return outbox.flush(sourceId) { op -> executeOutboxOp(client, op) }
+    }
+
+    private suspend fun executeOutboxOp(
+        client: TingyuServerClient,
+        op: PendingOutboxOp,
+    ): OutboxFlushResult {
+        return try {
+            when (op.type) {
+                OutboxOps.FAVORITE -> {
+                    client.setFavorite(op.remoteTrackId, op.favorite == true).getOrThrow()
+                    OutboxFlushResult.SUCCESS
+                }
+                OutboxOps.LYRICS -> {
+                    val lyrics = op.lyrics?.takeIf { it.isNotBlank() }
+                    if (lyrics == null) {
+                        OutboxFlushResult.DROP
+                    } else {
+                        try {
+                            client.saveTrackLyrics(
+                                trackId = op.remoteTrackId,
+                                lyrics = lyrics,
+                                previousLyrics = op.previousLyrics,
+                            ).getOrThrow()
+                            OutboxFlushResult.SUCCESS
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (isLyricsConflict(e)) {
+                                val remoteLyrics = client.getTrackLyrics(op.remoteTrackId).getOrThrow().lyrics
+                                if (op.trackId.isNotBlank()) {
+                                    repository.updateLyrics(
+                                        op.trackId,
+                                        remoteLyrics.takeIf { it.isNotBlank() },
+                                        syncRemote = false,
+                                    )
+                                }
+                                logger(
+                                    "离线歌词回传冲突（409 lyrics_conflict）：已保留服务端歌词版本",
+                                    e,
+                                )
+                                OutboxFlushResult.DROP
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+                }
+                OutboxOps.REPORT_PLAYED -> {
+                    client.reportPlayed(op.remoteTrackId, op.durationMs).getOrThrow()
+                    OutboxFlushResult.SUCCESS
+                }
+                OutboxOps.PLAYLIST_RENAME -> {
+                    client.renamePlaylist(op.playlistId, op.name).getOrThrow()
+                    OutboxFlushResult.SUCCESS
+                }
+                OutboxOps.PLAYLIST_DELETE -> {
+                    client.deletePlaylist(op.playlistId).getOrThrow()
+                    OutboxFlushResult.SUCCESS
+                }
+                OutboxOps.PLAYLIST_ADD_TRACKS -> {
+                    if (op.remoteTrackIds.isEmpty()) {
+                        OutboxFlushResult.DROP
+                    } else {
+                        client.addTracksToPlaylist(op.playlistId, op.remoteTrackIds).getOrThrow()
+                        OutboxFlushResult.SUCCESS
+                    }
+                }
+                OutboxOps.PLAYLIST_REMOVE_TRACK -> {
+                    val withPosition = client.removeTrackFromPlaylist(
+                        op.playlistId,
+                        op.remoteTrackId,
+                        op.position,
+                    )
+                    if (withPosition.isFailure &&
+                        (withPosition.exceptionOrNull() as? SourceOperationException)?.kind == SourceErrorKind.NOT_FOUND
+                    ) {
+                        client.removeTrackFromPlaylist(op.playlistId, op.remoteTrackId).getOrThrow()
+                    } else {
+                        withPosition.getOrThrow()
+                    }
+                    OutboxFlushResult.SUCCESS
+                }
+                OutboxOps.PLAYLIST_REORDER -> {
+                    client.reorderPlaylist(op.playlistId, op.remoteTrackIds).getOrThrow()
+                    OutboxFlushResult.SUCCESS
+                }
+                else -> OutboxFlushResult.DROP
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            outboxFailureResult(e)
+        }
+    }
+
+    internal fun shouldQueueOutbox(error: Throwable): Boolean =
+        outboxFailureResult(error) != OutboxFlushResult.DROP
+
+    private fun outboxFailureResult(error: Throwable): OutboxFlushResult {
+        if (error is CancellationException) throw error
+        val sourceError = error as? SourceOperationException
+        return when (sourceError?.kind) {
+            SourceErrorKind.NETWORK,
+            SourceErrorKind.RATE_LIMITED,
+            SourceErrorKind.AUTH,
+            SourceErrorKind.READ_ONLY,
+            SourceErrorKind.UPSTREAM_AUTH,
+            -> OutboxFlushResult.RETRY
+            SourceErrorKind.NOT_FOUND,
+            SourceErrorKind.PARSE,
+            -> OutboxFlushResult.DROP
+            SourceErrorKind.OTHER -> {
+                val code = sourceError.code
+                if (code == null || code in RETRYABLE_ERROR_CODES) {
+                    OutboxFlushResult.RETRY
+                } else {
+                    OutboxFlushResult.DROP
+                }
+            }
+            null -> if (error is IOException) OutboxFlushResult.RETRY else OutboxFlushResult.DROP
+        }
+    }
+
     // ---- Playback report ---------------------------------------------------
 
-    /** Fire-and-forget remote play report; throws on failure for the caller to swallow. */
+    /** Fire-and-forget remote play report; queues transient failures for later replay. */
     suspend fun reportPlayed(track: TrackEntity, durationMs: Long) {
         val source = repository.getSource(track.sourceId) ?: return
         val remoteId = TingyuServerMapper.toRemoteTrackId(track, source.kind) ?: return
-        clientFor(source).reportPlayed(remoteId, durationMs).getOrThrow()
+        try {
+            clientFor(source).reportPlayed(remoteId, durationMs).getOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (shouldQueueOutbox(e)) {
+                outbox.enqueue(
+                    PendingOutboxOp(
+                        type = OutboxOps.REPORT_PLAYED,
+                        sourceId = source.id,
+                        trackId = track.id,
+                        remoteTrackId = remoteId,
+                        durationMs = durationMs,
+                    ),
+                )
+            }
+            throw e
+        }
     }
 
     suspend fun reportPlayed(trackId: String, durationMs: Long) {
@@ -323,7 +539,26 @@ class TingyuServerSync(
         launchSilently("收藏回传") {
             val source = repository.getSource(track.sourceId) ?: return@launchSilently
             val remoteId = TingyuServerMapper.toRemoteTrackId(track, source.kind) ?: return@launchSilently
-            clientFor(source).setFavorite(remoteId, favorite).getOrThrow()
+            try {
+                clientFor(source).setFavorite(remoteId, favorite).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.FAVORITE,
+                            sourceId = source.id,
+                            trackId = track.id,
+                            remoteTrackId = remoteId,
+                            favorite = favorite,
+                        ),
+                    )
+                    logger("听屿服务端收藏回传已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
+            }
         }
     }
 
@@ -341,20 +576,36 @@ class TingyuServerSync(
                 client.saveTrackLyrics(remoteId, text, previousLyrics = previousLyrics).getOrThrow()
             }
             val error = result.exceptionOrNull()
-            if (error != null && isLyricsConflict(error)) {
-                logger(
-                    "歌词回传冲突（409 lyrics_conflict）：服务端歌词已被修改，本地修改未覆盖服务端；正在重新拉取服务端歌词",
-                    error,
-                )
-                runCatching { client.getTrackLyrics(remoteId).getOrThrow().lyrics }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { remoteLyrics ->
-                        repository.updateLyrics(trackId, remoteLyrics, syncRemote = false)
-                    }
-                return@launchSilently
+            if (error != null) {
+                if (isLyricsConflict(error)) {
+                    logger(
+                        "歌词回传冲突（409 lyrics_conflict）：服务端歌词已被修改，本地修改未覆盖服务端；正在重新拉取服务端歌词",
+                        error,
+                    )
+                    runCatching { client.getTrackLyrics(remoteId).getOrThrow().lyrics }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { remoteLyrics ->
+                            repository.updateLyrics(trackId, remoteLyrics, syncRemote = false)
+                        }
+                    return@launchSilently
+                }
+                if (shouldQueueOutbox(error)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.LYRICS,
+                            sourceId = source.id,
+                            trackId = trackId,
+                            remoteTrackId = remoteId,
+                            lyrics = text,
+                            previousLyrics = previousLyrics,
+                        ),
+                    )
+                    logger("听屿服务端歌词回传已加入离线队列：${error.message ?: "未知错误"}", error)
+                    return@launchSilently
+                }
+                throw error
             }
-            result.getOrThrow()
         }
     }
 
@@ -366,10 +617,47 @@ class TingyuServerSync(
             (message.contains("歌词") && message.contains("冲突"))
     }
 
+    override fun onPlaylistCreated(playlistId: String, ownerServerSourceId: String?) {
+        if (ownerServerSourceId.isNullOrBlank()) return
+        playlistMappings.setOwner(playlistId, ownerServerSourceId)
+    }
+
+    override suspend fun createServerPlaylist(
+        ownerServerSourceId: String,
+        name: String,
+    ): Result<String> =
+        sourceResult {
+            val client = clientForSource(ownerServerSourceId)
+            val remote = client.createPlaylist(name).getOrThrow()
+            val remoteId = remote.id.trim()
+            if (remoteId.isEmpty()) {
+                throw SourceOperationException(SourceErrorKind.PARSE, "服务端未返回新歌单 ID")
+            }
+            remoteId
+        }
+
     override fun onPlaylistRenamed(playlistId: String, newName: String) {
         val owner = playlistMappings.ownerOf(playlistId) ?: return
         launchSilently("歌单重命名回传") {
-            clientForSource(owner).renamePlaylist(playlistId, newName).getOrThrow()
+            try {
+                clientForSource(owner).renamePlaylist(playlistId, newName).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.PLAYLIST_RENAME,
+                            sourceId = owner,
+                            playlistId = playlistId,
+                            name = newName,
+                        ),
+                    )
+                    logger("听屿服务端歌单重命名已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
+            }
         }
     }
 
@@ -378,6 +666,21 @@ class TingyuServerSync(
         launchSilently("歌单删除回传") {
             try {
                 clientForSource(owner).deletePlaylist(playlistId).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.PLAYLIST_DELETE,
+                            sourceId = owner,
+                            playlistId = playlistId,
+                        ),
+                    )
+                    logger("听屿服务端歌单删除已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
             } finally {
                 playlistMappings.removeOwner(playlistId)
             }
@@ -395,7 +698,25 @@ class TingyuServerSync(
                 remoteIds.add(remoteId)
             }
             if (remoteIds.isEmpty()) return@launchSilently
-            clientForSource(owner).addTracksToPlaylist(playlistId, remoteIds).getOrThrow()
+            try {
+                clientForSource(owner).addTracksToPlaylist(playlistId, remoteIds).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.PLAYLIST_ADD_TRACKS,
+                            sourceId = owner,
+                            playlistId = playlistId,
+                            remoteTrackIds = remoteIds,
+                        ),
+                    )
+                    logger("听屿服务端歌单加歌已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
+            }
         }
     }
 
@@ -404,14 +725,34 @@ class TingyuServerSync(
         launchSilently("歌单移歌回传") {
             val track = repository.getTrack(trackId) ?: return@launchSilently
             val remoteId = remoteIdForLocalTrack(track) ?: return@launchSilently
-            val client = clientForSource(owner)
-            val withPosition = client.removeTrackFromPlaylist(playlistId, remoteId, position)
-            if (withPosition.isFailure &&
-                (withPosition.exceptionOrNull() as? SourceOperationException)?.kind == SourceErrorKind.NOT_FOUND
-            ) {
-                client.removeTrackFromPlaylist(playlistId, remoteId).getOrThrow()
-            } else {
-                withPosition.getOrThrow()
+            try {
+                val client = clientForSource(owner)
+                val withPosition = client.removeTrackFromPlaylist(playlistId, remoteId, position)
+                if (withPosition.isFailure &&
+                    (withPosition.exceptionOrNull() as? SourceOperationException)?.kind == SourceErrorKind.NOT_FOUND
+                ) {
+                    client.removeTrackFromPlaylist(playlistId, remoteId).getOrThrow()
+                } else {
+                    withPosition.getOrThrow()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.PLAYLIST_REMOVE_TRACK,
+                            sourceId = owner,
+                            playlistId = playlistId,
+                            trackId = trackId,
+                            remoteTrackId = remoteId,
+                            position = position,
+                        ),
+                    )
+                    logger("听屿服务端歌单移歌已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
             }
         }
     }
@@ -428,7 +769,25 @@ class TingyuServerSync(
             // Only mirror a reorder when every local row maps to a server track;
             // otherwise the server's multiset check would reject the order.
             if (remoteIds.size != orderedTrackIds.size) return@launchSilently
-            clientForSource(owner).reorderPlaylist(playlistId, remoteIds).getOrThrow()
+            try {
+                clientForSource(owner).reorderPlaylist(playlistId, remoteIds).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shouldQueueOutbox(e)) {
+                    outbox.enqueue(
+                        PendingOutboxOp(
+                            type = OutboxOps.PLAYLIST_REORDER,
+                            sourceId = owner,
+                            playlistId = playlistId,
+                            remoteTrackIds = remoteIds,
+                        ),
+                    )
+                    logger("听屿服务端歌单排序已加入离线队列：${e.message ?: "未知错误"}", e)
+                } else {
+                    throw e
+                }
+            }
         }
     }
 
@@ -451,5 +810,13 @@ class TingyuServerSync(
 
     companion object {
         private const val TAG = "TingyuServerSync"
+        private val RETRYABLE_ERROR_CODES = setOf(
+            "internal_error",
+            "upstream_error",
+            "upstream_timeout",
+            "source_unreachable",
+            "scan_failed",
+            "library_unavailable",
+        )
     }
 }

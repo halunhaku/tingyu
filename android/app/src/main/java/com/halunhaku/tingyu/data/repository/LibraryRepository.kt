@@ -158,6 +158,9 @@ class LibraryRepository(
 
     suspend fun deleteTrack(id: String) = trackDao.deleteById(id)
 
+    /** Cover file names still referenced by any local row (for orphan GC). */
+    suspend fun referencedCoverArtPaths(): Set<String> = trackDao.referencedCoverPaths().toSet()
+
     suspend fun setFavorite(id: String, favorite: Boolean) {
         trackDao.updateFavorite(id, favorite)
         val track = trackDao.getById(id) ?: return
@@ -257,16 +260,42 @@ class LibraryRepository(
 
     suspend fun getPlaylistTracks(playlistId: String): List<TrackEntity> = playlistDao.tracksFor(playlistId)
 
-    suspend fun createPlaylist(name: String): Result<PlaylistEntity> {
+    suspend fun createPlaylist(
+        name: String,
+        ownerServerSourceId: String? = null,
+    ): Result<PlaylistEntity> {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("歌单名称不能为空"))
-        val playlist = PlaylistEntity(
-            id = PlaylistIds.make(clock.epochMicros()),
-            name = trimmed,
-            createdAt = Timestamps.nowUtcMicros(clock),
-        )
+        val owner = ownerServerSourceId?.takeIf { it.isNotBlank() }
+        if (owner != null) {
+            val ownerSource = sourceDao.getById(owner)
+            if (ownerSource == null || SourceKind.fromWire(ownerSource.kind) != SourceKind.TINGYU_SERVER) {
+                return Result.failure(IllegalArgumentException("所属来源不是听屿服务端：$owner"))
+            }
+        }
+        val playlist = if (owner != null) {
+            val bridge = remoteSync
+            if (bridge == null) {
+                return Result.failure(IllegalStateException("尚未接入听屿服务端同步，无法归属服务端歌单"))
+            }
+            val remoteId = bridge.createServerPlaylist(owner, trimmed)
+                ?.getOrElse { return Result.failure(it) }
+                ?: return Result.failure(IllegalStateException("当前同步实现不支持服务端歌单"))
+            PlaylistEntity(
+                id = remoteId,
+                name = trimmed,
+                createdAt = Timestamps.nowUtcMicros(clock),
+            )
+        } else {
+            PlaylistEntity(
+                id = PlaylistIds.make(clock.epochMicros()),
+                name = trimmed,
+                createdAt = Timestamps.nowUtcMicros(clock),
+            )
+        }
         return try {
             playlistDao.insert(playlist)
+            remoteSync?.onPlaylistCreated(playlist.id, owner)
             Result.success(playlist)
         } catch (e: Exception) {
             Result.failure(e)

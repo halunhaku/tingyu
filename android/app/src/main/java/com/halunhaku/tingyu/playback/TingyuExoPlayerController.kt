@@ -1,6 +1,8 @@
 package com.halunhaku.tingyu.playback
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -85,8 +87,18 @@ class TingyuExoPlayerController(
     private var queueGeneration: Long = 0L
 
     private var lastRecordedTrackId: String? = null
+    private var playedMsForTrack: Long = 0L
+    private var pendingSeekMs: Long? = null
+    private var pendingSeekTrackId: String? = null
+    private var networkRetryCount: Int = 0
     private var progressJob: Job? = null
     private var persistJob: Job? = null
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onNetworkRestored()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -103,7 +115,7 @@ class TingyuExoPlayerController(
                             isPlaying = player?.playWhenReady ?: state.isPlaying,
                         )
                     }
-                    recordPlayIfNeeded()
+                    networkRetryCount = 0
                 }
 
                 Player.STATE_ENDED -> {
@@ -125,7 +137,6 @@ class TingyuExoPlayerController(
                 )
             }
             if (isPlaying) {
-                recordPlayIfNeeded()
                 startProgressTicker()
             } else {
                 schedulePersist()
@@ -155,6 +166,41 @@ class TingyuExoPlayerController(
             PlaybackPlayerHolder.onSetCookie = onSetCookie
         }
         restoreSettings()
+        registerNetworkCallback()
+    }
+
+    /** Clears cached resolved stream specs (e.g. after editing a server token/URL). */
+    fun invalidateResolvedSpecs() {
+        resolvedSpecs.clear()
+        if (playerRef?.isPlaying != true) {
+            currentSpec = null
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            manager?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Throwable) {
+            // Connectivity callbacks are a resilience enhancement; playback
+            // remains usable when they cannot be registered.
+        }
+    }
+
+    private fun onNetworkRestored() {
+        if (!scope.isActive) return
+        scope.launch {
+            val snapshot = _state.value
+            if (snapshot.error?.kind != PlaybackErrorKind.NETWORK) return@launch
+            if (snapshot.currentTrack == null) return@launch
+            if (networkRetryCount >= MAX_NETWORK_AUTO_RETRIES) return@launch
+            val index = engine.currentIndex
+            if (index !in engine.queue.indices) return@launch
+            networkRetryCount++
+            _state.update { it.copy(error = null) }
+            resolvedSpecs.remove(index)
+            requestPlay(index, snapshot.positionMs, playWhenReady = true)
+        }
     }
 
     // ---- PlaybackController ------------------------------------------------
@@ -162,6 +208,9 @@ class TingyuExoPlayerController(
     override fun playQueue(tracks: List<TrackEntity>, startIndex: Int) {
         resolvedSpecs.clear()
         queueGeneration++
+        networkRetryCount = 0
+        pendingSeekMs = null
+        pendingSeekTrackId = null
         if (tracks.isEmpty()) {
             engine.clear()
             playGeneration++
@@ -236,7 +285,17 @@ class TingyuExoPlayerController(
         val duration = _state.value.durationMs
         val max = if (duration > 0L) duration else Long.MAX_VALUE
         val target = positionMs.coerceIn(0L, max)
-        playerRef?.seekTo(target)
+        val player = playerRef
+        if (player == null || currentSpec == null) {
+            // Still resolving the stream (or no player yet): remember the
+            // target so startPlayback begins from it instead of dropping it.
+            pendingSeekMs = target
+            pendingSeekTrackId = _state.value.currentTrack?.id
+            _state.update { it.copy(positionMs = target) }
+            schedulePersist()
+            return
+        }
+        player.seekTo(target)
         _state.update { it.copy(positionMs = target) }
         schedulePersist()
     }
@@ -400,6 +459,7 @@ class TingyuExoPlayerController(
         val token = ++playGeneration
         val startPos = startPositionMs.coerceAtLeast(0L)
         lastRecordedTrackId = null
+        playedMsForTrack = 0L
         publishTrackLoading(track, startPos, playWhenReady)
 
         val cached = resolvedSpecs[index]
@@ -477,7 +537,14 @@ class TingyuExoPlayerController(
             .setMediaMetadata(metadataBuilder.build())
             .build()
 
-        val position = startPositionMs.coerceAtLeast(0L)
+        val pending = pendingSeekMs
+        val usePending = pending != null &&
+            (pendingSeekTrackId == null || pendingSeekTrackId == track.id)
+        val position = (if (usePending) pending!! else startPositionMs).coerceAtLeast(0L)
+        if (usePending || pendingSeekTrackId != track.id) {
+            pendingSeekMs = null
+            pendingSeekTrackId = null
+        }
         player.setMediaItem(item, position)
         player.prepare()
         if (playWhenReady) {
@@ -562,7 +629,11 @@ class TingyuExoPlayerController(
     private fun handlePlayerError(error: PlaybackException) {
         val track = _state.value.currentTrack ?: engine.currentTrack
         val isQuark = track != null && isQuarkTrack(track, currentSpec)
-        val mapped = PlaybackErrorMapper.mapPlaybackException(error, isQuark)
+        val mapped = PlaybackErrorMapper.mapPlaybackException(
+            error,
+            isQuark,
+            isTingyuServerTrack(track),
+        )
         if (track != null && isQuark && mapped.kind == PlaybackErrorKind.LINK_EXPIRED) {
             val recoverTrack = track
             val savedPosition = savedPositionForRecovery()
@@ -648,6 +719,10 @@ class TingyuExoPlayerController(
             while (isActive) {
                 val player = playerRef
                 if (player != null) {
+                    if (player.isPlaying) {
+                        playedMsForTrack += PROGRESS_INTERVAL_MS
+                        maybeRecordPlayIfNeeded(player)
+                    }
                     val position = player.currentPosition.coerceAtLeast(0L)
                     val playerDuration = player.duration
                     _state.update { state ->
@@ -715,15 +790,15 @@ class TingyuExoPlayerController(
         }
     }
 
-    private fun recordPlayIfNeeded() {
-        val player = playerRef ?: return
-        if (!player.playWhenReady) return
+    private fun maybeRecordPlayIfNeeded(player: ExoPlayer) {
+        if (!player.isPlaying) return
         val track = _state.value.currentTrack ?: return
         if (lastRecordedTrackId == track.id) return
-        lastRecordedTrackId = track.id
         val durationMs = player.duration.takeIf { it > 0L }
             ?: _state.value.durationMs.takeIf { it > 0L }
             ?: track.durationMs
+        if (playedMsForTrack < playRecordThresholdMs(durationMs)) return
+        lastRecordedTrackId = track.id
         val reporter = remotePlaybackReporter
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -817,9 +892,30 @@ class TingyuExoPlayerController(
         return track.filePathOrUrl.trim().startsWith(QuarkLinkRecoverer.QUARK_SCHEME)
     }
 
+    private fun isTingyuServerTrack(track: TrackEntity?): Boolean {
+        if (track == null) return false
+        val uri = currentSpec?.uri.orEmpty()
+        return uri.contains("/api/v1/tracks/") && uri.endsWith("/stream")
+    }
+
     companion object {
         const val PROGRESS_INTERVAL_MS: Long = 500L
         const val PERSIST_DEBOUNCE_MS: Long = 600L
         const val PREFETCH_COUNT: Int = 2
+
+        /** Play count is only reported after 5s of actual playback. */
+        const val PLAY_RECORD_MS: Long = 5_000L
+
+        /** Short tracks (< 25s) report after 20% has actually played. */
+        const val PLAY_RECORD_SHORT_RATIO: Double = 0.2
+
+        /** Maximum automatic retries for one connectivity outage. */
+        const val MAX_NETWORK_AUTO_RETRIES: Int = 2
+
+        fun playRecordThresholdMs(durationMs: Long): Long {
+            if (durationMs <= 0L) return PLAY_RECORD_MS
+            val twentyPercent = (durationMs * PLAY_RECORD_SHORT_RATIO).toLong()
+            return minOf(PLAY_RECORD_MS, twentyPercent).coerceAtLeast(1L)
+        }
     }
 }

@@ -47,6 +47,7 @@ import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.domain.model.LyricsCandidate
+import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.ui.components.TingyuEmptyState
 import com.halunhaku.tingyu.ui.components.TingyuErrorState
 import com.halunhaku.tingyu.ui.screens.common.TingyuBadge
@@ -101,12 +102,20 @@ fun LyricsSearchSheet(
         loading = true
         error = null
         try {
-            candidates = container.enrichCoordinator.searchLyrics(
-                title = track.title,
-                artist = track.artist,
-                album = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM },
-                durationSec = track.duration.takeIf { it > 0.0 },
-            )
+            val source = runCatching {
+                container.libraryRepository.getSource(track.sourceId)
+            }.getOrNull()
+            val isRemoteServer = SourceKind.fromWire(source?.kind.orEmpty()) == SourceKind.TINGYU_SERVER
+            candidates = if (isRemoteServer) {
+                container.sourceCoordinator.searchRemoteLyrics(track, includeText = true).getOrThrow()
+            } else {
+                container.enrichCoordinator.searchLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM },
+                    durationSec = track.duration.takeIf { it > 0.0 },
+                )
+            }
             loading = false
         } catch (e: CancellationException) {
             throw e

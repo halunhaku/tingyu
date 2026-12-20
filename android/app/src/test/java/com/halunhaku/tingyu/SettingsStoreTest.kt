@@ -49,7 +49,6 @@ class SettingsStoreTest {
             assertEquals(false, snapshot.shuffleEnabled)
             assertNull(snapshot.lastTrackId)
             assertEquals(0L, snapshot.lastPositionMs)
-            assertTrue(snapshot.autoLyricsEnrichment)
             assertEquals(AiConfig(), snapshot.aiConfig)
             assertEquals("https://api.deepseek.com/v1", snapshot.aiConfig.baseUrl)
             assertEquals("deepseek-chat", snapshot.aiConfig.model)
@@ -67,7 +66,6 @@ class SettingsStoreTest {
             store.setPlaybackMode(PlaybackMode.REPEAT_ALL)
             store.setShuffleEnabled(true)
             store.setLastPlayed("src::/a.flac", 42_000L)
-            store.setAutoLyricsEnrichment(false)
             store.setAiConfig(AiConfig(enabled = true, baseUrl = "http://localhost:11434/v1", model = "qwen2.5:7b"))
 
             assertEquals(ThemeMode.DARK, store.themeMode.first())
@@ -78,7 +76,6 @@ class SettingsStoreTest {
             assertEquals(true, store.shuffleEnabled.first())
             assertEquals("src::/a.flac", store.lastTrackId.first())
             assertEquals(42_000L, store.lastPositionMs.first())
-            assertEquals(false, store.autoLyricsEnrichment.first())
 
             val snapshot = store.snapshot()
             assertTrue(snapshot.aiConfig.enabled)

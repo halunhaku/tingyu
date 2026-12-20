@@ -73,6 +73,20 @@ object TingyuServerMapper {
         return digest.take(8).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
     }
 
+    /**
+     * Applies an authoritative server Track returned by enrich/patch onto a
+     * local row (updates metadata, cover, favorite and remote lyrics).
+     */
+    fun applyServerTrackUpdate(
+        local: TrackEntity,
+        remote: ServerTrack,
+        serverCoverUrl: (remoteTrackId: String, version: String) -> String? = { _, _ -> null },
+    ): TrackEntity {
+        val scanned = toScannedTrack(remote, serverCoverUrl) ?: return local
+        val merged = TrackMerge.merge(local, scanned, authoritativeRemote = true)
+        return if (remote.lyrics.isNotBlank()) merged.copy(lyrics = remote.lyrics) else merged
+    }
+
     /** Maps a full remote listing; rows without an ID are skipped. */
     fun toScannedTracks(
         tracks: List<ServerTrack>,

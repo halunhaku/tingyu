@@ -79,7 +79,6 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
         val LAST_TRACK_ID = stringPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
-        val AUTO_LYRICS_ENRICH = booleanPreferencesKey("auto_lyrics_enrich")
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val AI_BASE_URL = stringPreferencesKey("ai_base_url")
         val AI_MODEL = stringPreferencesKey("ai_model")
@@ -101,9 +100,6 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
 
     val lastPositionMs: Flow<Long> =
         preferences.map { it[Keys.LAST_POSITION_MS] ?: 0L }
-
-    val autoLyricsEnrichment: Flow<Boolean> =
-        preferences.map { it[Keys.AUTO_LYRICS_ENRICH] ?: true }
 
     val aiConfig: Flow<AiConfig> = preferences.map { prefs ->
         AiConfig(
@@ -136,10 +132,6 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    suspend fun setAutoLyricsEnrichment(enabled: Boolean) {
-        dataStore.edit { it[Keys.AUTO_LYRICS_ENRICH] = enabled }
-    }
-
     suspend fun setAiConfig(config: AiConfig) {
         dataStore.edit { prefs ->
             prefs[Keys.AI_ENABLED] = config.enabled
@@ -169,7 +161,6 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
             lastTrackId = prefs[Keys.LAST_TRACK_ID],
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
-            autoLyricsEnrichment = prefs[Keys.AUTO_LYRICS_ENRICH] ?: true,
             aiConfig = AiConfig(
                 enabled = prefs[Keys.AI_ENABLED] ?: false,
                 baseUrl = prefs[Keys.AI_BASE_URL] ?: AiConfig.DEFAULT_AI_BASE_URL,
@@ -185,6 +176,5 @@ data class SettingsSnapshot(
     val shuffleEnabled: Boolean = false,
     val lastTrackId: String? = null,
     val lastPositionMs: Long = 0L,
-    val autoLyricsEnrichment: Boolean = true,
     val aiConfig: AiConfig = AiConfig(),
 )

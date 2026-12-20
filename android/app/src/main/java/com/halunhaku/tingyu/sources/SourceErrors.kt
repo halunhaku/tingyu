@@ -10,6 +10,12 @@ enum class SourceErrorKind {
     NOT_FOUND,
     PARSE,
     OTHER,
+
+    /** Remote server is running in read-only mode (`403 read_only`). */
+    READ_ONLY,
+
+    /** An upstream source on the server rejected its credentials (`422 source_auth_failed`). */
+    UPSTREAM_AUTH,
 }
 
 /**
@@ -49,6 +55,8 @@ object SourceErrorMessages {
         "服务端地址只需填写根地址（如 http://100.x.y.z:8787），不要包含 /api/v1 等路径"
     const val TINGYU_SERVER_UNAUTHORIZED = "访问令牌无效或已过期，请检查服务端访问令牌"
     const val TINGYU_SERVER_TOKEN_MISSING = "听屿服务端来源缺少访问令牌，请重新添加来源"
+    const val TINGYU_SERVER_READ_ONLY = "听屿服务端当前为只读模式，无法写入曲库"
+    const val TINGYU_SERVER_UPSTREAM_AUTH = "服务端上游来源认证失败，请到软路由服务中心重新登录上游来源"
 }
 
 /** True when the failure means the stored credential must be re-entered. */

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
@@ -51,6 +52,7 @@ import com.halunhaku.tingyu.data.db.TrackEntity
 import com.halunhaku.tingyu.di.AppContainer
 import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.ui.components.TingyuCoverArt
+import com.halunhaku.tingyu.ui.screens.common.EditRemoteTrackDialog
 import com.halunhaku.tingyu.ui.screens.common.PlaylistPickerPanel
 import com.halunhaku.tingyu.ui.screens.common.TingyuActionRow
 import com.halunhaku.tingyu.ui.screens.common.TingyuIconButton
@@ -62,6 +64,7 @@ import com.halunhaku.tingyu.ui.theme.LocalTingyuColors
 import com.halunhaku.tingyu.ui.theme.TingyuRadii
 import com.halunhaku.tingyu.ui.theme.TingyuSpace
 import com.halunhaku.tingyu.ui.theme.TingyuType
+import com.halunhaku.tingyu.sources.SourceOperationException
 import kotlinx.coroutines.launch
 
 /**
@@ -97,7 +100,16 @@ fun TrackActionSheet(
 
     var pickingPlaylist by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
+    var showEdit by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf<String?>(null) }
+    fun remoteAiFailureMessage(error: Throwable): String {
+        val sourceError = error as? SourceOperationException
+        return when (sourceError?.code) {
+            "ai_not_configured" ->
+                "服务端未配置 AI：请先到软路由服务中心的「远端 AI 补全管理」中配置 AI"
+            else -> "AI 识别失败：${error.message ?: "未知错误"}"
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -285,22 +297,39 @@ fun TrackActionSheet(
                 TingyuActionRow(
                     icon = Icons.Filled.TravelExplore,
                     label = "多源补全元数据与歌词",
-                    supportingText = "按曲名 / 艺术家在线匹配元数据与歌词",
+                    supportingText = if (isRemoteServerTrack) {
+                        "由听屿服务端多源匹配并写回曲库"
+                    } else {
+                        "按曲名 / 艺术家在线匹配元数据与歌词"
+                    },
                     enabled = !busy,
                     onClick = {
                         busyAction = "enrich"
                         scope.launch {
-                            container.enrichCoordinator.enrichTrack(current)
-                                .onSuccess { result ->
-                                    applyEnrichResult(repository, current, result)
-                                    busyAction = null
-                                    notifier("已补全：${result.provider}")
-                                    onDismiss()
-                                }
-                                .onFailure {
-                                    busyAction = null
-                                    notifier("补全失败：${it.message ?: "未知错误"}")
-                                }
+                            if (isRemoteServerTrack) {
+                                container.sourceCoordinator.enrichRemoteTrack(current)
+                                    .onSuccess {
+                                        busyAction = null
+                                        notifier("已从服务端补全歌曲信息")
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        busyAction = null
+                                        notifier("服务端补全失败：${it.message ?: "未知错误"}")
+                                    }
+                            } else {
+                                container.enrichCoordinator.enrichTrack(current)
+                                    .onSuccess { result ->
+                                        applyEnrichResult(repository, current, result)
+                                        busyAction = null
+                                        notifier("已补全：${result.provider}")
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        busyAction = null
+                                        notifier("补全失败：${it.message ?: "未知错误"}")
+                                    }
+                            }
                         }
                     },
                 )
@@ -312,20 +341,42 @@ fun TrackActionSheet(
                     onClick = {
                         busyAction = "ai"
                         scope.launch {
-                            container.enrichCoordinator.enrichWithAi(current)
-                                .onSuccess { result ->
-                                    applyEnrichResult(repository, current, result)
-                                    busyAction = null
-                                    notifier("AI 识别完成：${result.provider}")
-                                    onDismiss()
-                                }
-                                .onFailure {
-                                    busyAction = null
-                                    notifier("AI 识别失败：${it.message ?: "未知错误"}")
-                                }
+                            if (isRemoteServerTrack) {
+                                container.sourceCoordinator.enrichRemoteTrackAi(current)
+                                    .onSuccess {
+                                        busyAction = null
+                                        notifier("服务端 AI 识别完成")
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        busyAction = null
+                                        notifier(remoteAiFailureMessage(it))
+                                    }
+                            } else {
+                                container.enrichCoordinator.enrichWithAi(current)
+                                    .onSuccess { result ->
+                                        applyEnrichResult(repository, current, result)
+                                        busyAction = null
+                                        notifier("AI 识别完成：${result.provider}")
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        busyAction = null
+                                        notifier("AI 识别失败：${it.message ?: "未知错误"}")
+                                    }
+                            }
                         }
                     },
                 )
+                if (isRemoteServerTrack) {
+                    TingyuActionRow(
+                        icon = Icons.Filled.Edit,
+                        label = "编辑歌曲信息",
+                        supportingText = "修改歌名 / 歌手 / 专辑 / 封面 URL 并写回服务端",
+                        enabled = !busy,
+                        onClick = { showEdit = true },
+                    )
+                }
                 TingyuActionRow(
                     icon = Icons.Filled.Info,
                     label = "查看曲目详情",
@@ -340,6 +391,18 @@ fun TrackActionSheet(
 
     if (showDetails) {
         TrackDetailDialog(track = current, onDismiss = { showDetails = false })
+    }
+
+    if (showEdit) {
+        EditRemoteTrackDialog(
+            container = container,
+            track = current,
+            onDismiss = { showEdit = false },
+            onSaved = {
+                showEdit = false
+                notifier("歌曲信息已更新并同步到本机")
+            },
+        )
     }
 }
 

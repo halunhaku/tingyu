@@ -490,7 +490,7 @@ class TingyuServerClientExtendedTest {
     fun sourceAuthFailedAndConflictCodesAreClassified() = runTest {
         enqueue(422, """{"error":{"code":"source_auth_failed","message":"来源认证失败"}}""")
         val authError = client().listSources().exceptionOrNull() as SourceOperationException
-        assertEquals(SourceErrorKind.AUTH, authError.kind)
+        assertEquals(SourceErrorKind.UPSTREAM_AUTH, authError.kind)
         assertEquals("来源认证失败", authError.message)
 
         enqueue(409, """{"error":{"code":"scan_in_progress","message":"已有扫描任务在进行"}}""")

@@ -11,6 +11,8 @@ import com.halunhaku.tingyu.domain.model.PlaybackController
 import com.halunhaku.tingyu.domain.model.SourceCoordinator
 import com.halunhaku.tingyu.enrich.MultiSourceEnricher
 import com.halunhaku.tingyu.playback.TingyuExoPlayerController
+import com.halunhaku.tingyu.sources.PendingSyncOutbox
+import com.halunhaku.tingyu.sources.PrefsOutboxStorage
 import com.halunhaku.tingyu.sources.PrefsPlaylistMappingStore
 import com.halunhaku.tingyu.sources.SourceCoordinatorImpl
 import com.halunhaku.tingyu.sources.TingyuServerClient
@@ -105,6 +107,10 @@ class AppContainer(context: Context) {
             .build()
     }
 
+    val pendingSyncOutbox: PendingSyncOutbox by lazy {
+        PendingSyncOutbox(PrefsOutboxStorage(appContext))
+    }
+
     val tingyuServerSync: TingyuServerSync by lazy {
         TingyuServerSync(
             repository = libraryRepository,
@@ -113,6 +119,7 @@ class AppContainer(context: Context) {
             longHttpClient = longTimeoutHttpClient,
             playlistMappings = playlistMappingStore,
             scope = appScope,
+            outbox = pendingSyncOutbox,
         )
     }
 
@@ -165,6 +172,9 @@ class AppContainer(context: Context) {
             ),
             playlistMappings = playlistMappingStore,
             onServerSourcesChanged = { tingyuServerCoverAuth.invalidate() },
+            onTingyuServerUpdated = {
+                (playbackController as? TingyuExoPlayerController)?.invalidateResolvedSpecs()
+            },
         )
     }
 }

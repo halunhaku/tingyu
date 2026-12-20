@@ -103,6 +103,44 @@ interface SourceCoordinator : StreamResolver {
     ): Result<MusicSourceEntity>
 
     /**
+     * Edits an existing `tingyu_server` source in place: updates its base URL
+     * and (when non-blank) its encrypted bearer token, without deleting the
+     * source or losing its local library rows. A blank [token] keeps the
+     * current token.
+     */
+    suspend fun updateTingyuServerSource(
+        sourceId: String,
+        baseUrl: String,
+        token: String? = null,
+    ): Result<MusicSourceEntity>
+
+    /** `POST /tracks/{id}/enrich` then updates the local Room row. */
+    suspend fun enrichRemoteTrack(
+        track: TrackEntity,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+    ): Result<TrackEntity>
+
+    /** `POST /tracks/{id}/enrich/ai` then refreshes the local Room row. */
+    suspend fun enrichRemoteTrackAi(track: TrackEntity): Result<TrackEntity>
+
+    /** `PATCH /tracks/{id}` manual metadata edit, then updates the local row. */
+    suspend fun updateRemoteTrack(
+        track: TrackEntity,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverArtUrl: String? = null,
+    ): Result<TrackEntity>
+
+    /** `GET /lyrics/search` multi-source lyric candidates from the server. */
+    suspend fun searchRemoteLyrics(
+        track: TrackEntity,
+        includeText: Boolean = false,
+    ): Result<List<LyricsCandidate>>
+
+    /**
      * Pulls lyrics from the remote Tingyu Server for a track whose local
      * lyrics are empty. Non-remote tracks resolve to `null`.
      */

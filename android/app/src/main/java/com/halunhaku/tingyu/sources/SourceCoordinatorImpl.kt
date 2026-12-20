@@ -9,6 +9,8 @@ import com.halunhaku.tingyu.data.prefs.CredentialStore
 import com.halunhaku.tingyu.data.repository.LibraryRepository
 import com.halunhaku.tingyu.data.repository.Timestamps
 import com.halunhaku.tingyu.data.repository.epochMicros
+import com.halunhaku.tingyu.domain.enrich.LrcParser
+import com.halunhaku.tingyu.domain.model.LyricsCandidate
 import com.halunhaku.tingyu.domain.model.QuarkFolderEntry
 import com.halunhaku.tingyu.domain.model.QuarkQrPollResult
 import com.halunhaku.tingyu.domain.model.QuarkQrSession
@@ -18,6 +20,7 @@ import com.halunhaku.tingyu.domain.model.SourceCoordinator
 import com.halunhaku.tingyu.domain.model.SourceKind
 import com.halunhaku.tingyu.domain.model.StreamSpec
 import com.halunhaku.tingyu.domain.model.SyncProgress
+import com.halunhaku.tingyu.data.db.UNKNOWN_ALBUM
 import java.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -56,6 +59,7 @@ class SourceCoordinatorImpl(
     private val serverSync: TingyuServerSync? = null,
     private val playlistMappings: PlaylistMappingStore = InMemoryPlaylistMappingStore(),
     private val onServerSourcesChanged: () -> Unit = {},
+    private val onTingyuServerUpdated: () -> Unit = {},
 ) : SourceCoordinator {
 
     private val appContext: Context = context.applicationContext ?: context
@@ -220,6 +224,116 @@ class SourceCoordinatorImpl(
         stored
     }
 
+    override suspend fun updateTingyuServerSource(
+        sourceId: String,
+        baseUrl: String,
+        token: String?,
+    ): Result<MusicSourceEntity> = sourceResult {
+        val source = repository.getSource(sourceId)
+            ?: throw SourceOperationException(SourceErrorKind.NOT_FOUND, "来源不存在：$sourceId")
+        if (SourceKind.fromWire(source.kind) != SourceKind.TINGYU_SERVER) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "该来源不是听屿服务端")
+        }
+        val existingToken = credentialStore.getTingyuServerToken(sourceId)
+        val plan = TingyuServerSourceEditor.plan(baseUrl, token, existingToken)
+        tingyuServerClient.configured(plan.normalizedUrl, plan.token).getInfo().getOrThrow()
+        val updated = source.copy(webdavUrl = plan.normalizedUrl)
+        repository.addSource(updated)
+        if (plan.tokenRotated) {
+            credentialStore.saveTingyuServerToken(sourceId, plan.token)
+        }
+        onServerSourcesChanged()
+        onTingyuServerUpdated()
+        updated
+    }
+
+    override suspend fun enrichRemoteTrack(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+    ): Result<TrackEntity> = sourceResult {
+        val (source, client, remoteId) = remoteTrackContext(track)
+        val response = client.enrichTrack(remoteId, title, artist, album).getOrThrow()
+        val updated = TingyuServerMapper.applyServerTrackUpdate(track, response.track) { id, version ->
+            client.coverUrl(id, version)
+        }
+        repository.upsertTracks(listOf(updated))
+        updated
+    }
+
+    override suspend fun enrichRemoteTrackAi(track: TrackEntity): Result<TrackEntity> = sourceResult {
+        val (_, client, remoteId) = remoteTrackContext(track)
+        val response = client.enrichTrackAi(remoteId, apply = true).getOrThrow()
+        if (response.applied == false) {
+            return@sourceResult track
+        }
+        val remoteTrack = client.getTrack(remoteId).getOrThrow()
+        val updated = TingyuServerMapper.applyServerTrackUpdate(track, remoteTrack) { id, version ->
+            client.coverUrl(id, version)
+        }
+        repository.upsertTracks(listOf(updated))
+        updated
+    }
+
+    override suspend fun updateRemoteTrack(
+        track: TrackEntity,
+        title: String?,
+        artist: String?,
+        album: String?,
+        coverArtUrl: String?,
+    ): Result<TrackEntity> = sourceResult {
+        val (_, client, remoteId) = remoteTrackContext(track)
+        val remoteTrack = client.patchTrack(remoteId, title, artist, album, coverArtUrl).getOrThrow()
+        val updated = TingyuServerMapper.applyServerTrackUpdate(track, remoteTrack) { id, version ->
+            client.coverUrl(id, version)
+        }
+        repository.upsertTracks(listOf(updated))
+        updated
+    }
+
+    override suspend fun searchRemoteLyrics(
+        track: TrackEntity,
+        includeText: Boolean,
+    ): Result<List<LyricsCandidate>> = sourceResult {
+        val (_, client, _) = remoteTrackContext(track)
+        val response = client.searchLyrics(
+            title = track.title,
+            artist = track.artist,
+            album = track.album.takeIf { it.isNotBlank() && it != UNKNOWN_ALBUM }.orEmpty(),
+            durationMs = track.durationMs,
+            includeText = includeText,
+        ).getOrThrow()
+        response.items.mapNotNull { candidate ->
+            val text = candidate.text.trim()
+            if (text.isEmpty()) return@mapNotNull null
+            LyricsCandidate(
+                provider = candidate.provider.ifBlank { "听屿服务端" },
+                title = candidate.title,
+                artist = candidate.artist,
+                album = candidate.album.takeIf { it.isNotBlank() },
+                durationSec = candidate.durationMs.takeIf { it > 0L }?.let { it / 1000.0 },
+                lyrics = text,
+                isSynced = LrcParser.parse(text).synced.isNotEmpty(),
+            )
+        }
+    }
+
+    private suspend fun remoteTrackContext(
+        track: TrackEntity,
+    ): Triple<MusicSourceEntity, TingyuServerClient, String> {
+        val source = repository.getSource(track.sourceId)
+            ?: throw SourceOperationException(SourceErrorKind.NOT_FOUND, "来源不存在：${track.sourceId}")
+        if (SourceKind.fromWire(source.kind) != SourceKind.TINGYU_SERVER) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "该曲目不是听屿服务端曲目")
+        }
+        val remoteId = track.filePathOrUrl.trim()
+        if (remoteId.isEmpty()) {
+            throw SourceOperationException(SourceErrorKind.OTHER, "曲目缺少远程 ID")
+        }
+        return Triple(source, tingyuServerClientFor(source), remoteId)
+    }
+
     override suspend fun fetchRemoteLyrics(track: TrackEntity): Result<String?> = sourceResult {
         val source = repository.getSource(track.sourceId) ?: return@sourceResult null
         if (SourceKind.fromWire(source.kind) != SourceKind.TINGYU_SERVER) return@sourceResult null
@@ -287,6 +401,17 @@ class SourceCoordinatorImpl(
             trackCount = source.trackCount,
         )
         return try {
+            if (SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER) {
+                // Replay offline write-backs before pulling so server rows do
+                // not overwrite local unsynced edits.
+                try {
+                    serverSync?.flushOutbox(sourceId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Pull sync still attempts; merge preserves pending favorites.
+                }
+            }
             val outcome = scanSource(source)
             val counts = mergeScanned(source, outcome)
             if (SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER) {
@@ -442,6 +567,11 @@ class SourceCoordinatorImpl(
         var updated = 0
 
         val isRemoteServer = SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER
+        val pendingFavorites = if (isRemoteServer) {
+            serverSync?.pendingFavoriteRemoteTrackIds(sourceId).orEmpty()
+        } else {
+            emptySet()
+        }
         for (scanned in outcome.tracks) {
             val path = scanned.filePathOrUrl
             if (path.isBlank() || !seenPaths.add(path)) continue
@@ -450,7 +580,12 @@ class SourceCoordinatorImpl(
                 toUpsert.add(scanned.toTrackEntity(sourceId, now))
                 added++
             } else {
-                val merged = TrackMerge.merge(old, scanned, authoritativeRemote = isRemoteServer)
+                val merged = TrackMerge.merge(
+                    existing = old,
+                    incoming = scanned,
+                    authoritativeRemote = isRemoteServer,
+                    preserveFavorite = isRemoteServer && path in pendingFavorites,
+                )
                 if (merged != old) {
                     toUpsert.add(merged)
                     updated++
@@ -468,6 +603,7 @@ class SourceCoordinatorImpl(
                 }
             }
         }
+        if (removed > 0) collectCoverOrphans()
         val count = repository.getTracksBySource(sourceId).size
         return MergeCounts(added = added, updated = updated, removed = removed, count = count)
     }
@@ -562,8 +698,19 @@ class SourceCoordinatorImpl(
         repository.deleteSource(sourceId)
         credentialStore.clearForSource(sourceId)
         quarkClient.invalidateSource(sourceId)
+        collectCoverOrphans()
         if (source != null && SourceKind.fromWire(source.kind) == SourceKind.TINGYU_SERVER) {
             onServerSourcesChanged()
+        }
+    }
+
+    private suspend fun collectCoverOrphans() {
+        try {
+            coverCache.collectOrphans(repository.referencedCoverArtPaths())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Orphan cleanup is best-effort and must never fail deletion/sync.
         }
     }
 

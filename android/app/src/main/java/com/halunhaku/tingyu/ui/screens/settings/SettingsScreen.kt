@@ -78,7 +78,6 @@ fun SettingsScreen(
     val credentialStore = container.credentialStore
 
     val themeMode by settings.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
-    val autoLyrics by settings.autoLyricsEnrichment.collectAsStateWithLifecycle(initialValue = true)
     val aiConfig by settings.aiConfig.collectAsStateWithLifecycle(initialValue = AiConfig())
 
     var baseUrl by remember(aiConfig.baseUrl) { mutableStateOf(aiConfig.baseUrl) }
@@ -149,32 +148,6 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .padding(bottom = TingyuSpace.Space8),
                     )
-                }
-
-                // ---- 歌词与元数据 ------------------------------------------
-                SettingsSection(title = "歌词与元数据") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = TingyuSpace.Space12, vertical = TingyuSpace.Space8),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "自动多源歌词补全", style = TingyuType.Body, color = colors.textPrimary)
-                            Text(
-                                text = "同步后自动从在线来源匹配歌词",
-                                style = TingyuType.Small,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        Switch(
-                            checked = autoLyrics,
-                            onCheckedChange = { checked ->
-                                scope.launch { settings.setAutoLyricsEnrichment(checked) }
-                            },
-                            colors = tingyuSwitchColors(),
-                        )
-                    }
                 }
 
                 // ---- AI 元数据识别 -----------------------------------------

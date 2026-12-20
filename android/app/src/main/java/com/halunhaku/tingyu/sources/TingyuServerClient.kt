@@ -4,6 +4,7 @@ import com.halunhaku.tingyu.domain.model.ServerAiEnrichResponse
 import com.halunhaku.tingyu.domain.model.ServerAiSettings
 import com.halunhaku.tingyu.domain.model.ServerDeletePlaylistResponse
 import com.halunhaku.tingyu.domain.model.ServerDeleteSourceResponse
+import com.halunhaku.tingyu.domain.model.ServerEnrichResponse
 import com.halunhaku.tingyu.domain.model.ServerErrorBody
 import com.halunhaku.tingyu.domain.model.ServerFavoriteResponse
 import com.halunhaku.tingyu.domain.model.ServerHealth
@@ -14,6 +15,7 @@ import com.halunhaku.tingyu.domain.model.ServerJobList
 import com.halunhaku.tingyu.domain.model.ServerLyrics
 import com.halunhaku.tingyu.domain.model.ServerLyricsMatchResponse
 import com.halunhaku.tingyu.domain.model.ServerLyricsSaveResponse
+import com.halunhaku.tingyu.domain.model.ServerLyricsSearchResponse
 import com.halunhaku.tingyu.domain.model.ServerPlayedResponse
 import com.halunhaku.tingyu.domain.model.ServerPlaylist
 import com.halunhaku.tingyu.domain.model.ServerPlaylistDetail
@@ -479,23 +481,98 @@ class TingyuServerClient(
         decode<ServerAiEnrichResponse>(response.body)
     }
 
+    /**
+     * `POST /api/v1/tracks/{id}/enrich` — synchronous no-AI multi-source
+     * metadata/cover/lyrics match, writing the updated track server-side.
+     */
+    suspend fun enrichTrack(
+        trackId: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+    ): Result<ServerEnrichResponse> = sourceResult {
+        val body = buildJsonObject {
+            title?.let { put("title", it.trim()) }
+            artist?.let { put("artist", it.trim()) }
+            album?.let { put("album", it.trim()) }
+        }.toString()
+        val response = authenticatedPost(
+            "/api/v1/tracks/${encodePathSegment(trackId)}/enrich",
+            body,
+            client = longHttp,
+        )
+        decode<ServerEnrichResponse>(response.body)
+    }
+
+    /**
+     * `POST /api/v1/enrich/batch` — starts the async no-AI multi-source
+     * batch enrichment job (optionally limited to one remote source).
+     */
+    suspend fun startEnrichBatch(
+        limit: Int = 0,
+        sourceId: String? = null,
+    ): Result<ServerJob> = sourceResult {
+        val body = buildJsonObject {
+            put("limit", limit.coerceAtLeast(0))
+            sourceId?.takeIf { it.isNotBlank() }?.let { put("source_id", it.trim()) }
+        }.toString()
+        val response = authenticatedPost("/api/v1/enrich/batch", body, client = longHttp)
+        decode<ServerJobEnvelope>(response.body).job
+    }
+
     /** `POST /api/v1/enrich/ai/batch` — starts an async AI enrichment job. */
     suspend fun startBatchAiEnrich(
         tagsOnly: Boolean = false,
         limit: Int = 0,
-        trackIds: List<String>? = null,
     ): Result<ServerJob> = sourceResult {
         val body = buildJsonObject {
             put("tags_only", tagsOnly)
             put("limit", limit.coerceAtLeast(0))
-            if (!trackIds.isNullOrEmpty()) {
-                putJsonArray("track_ids") {
-                    for (trackId in trackIds) add(trackId)
-                }
-            }
         }.toString()
         val response = authenticatedPost("/api/v1/enrich/ai/batch", body, client = longHttp)
         decode<ServerJobEnvelope>(response.body).job
+    }
+
+    /**
+     * `PATCH /api/v1/tracks/{id}` — manual metadata edit that may overwrite
+     * existing non-empty fields; only non-null arguments are sent.
+     */
+    suspend fun patchTrack(
+        trackId: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverArtUrl: String? = null,
+    ): Result<ServerTrack> = sourceResult {
+        val body = buildJsonObject {
+            title?.let { put("title", it.trim()) }
+            artist?.let { put("artist", it.trim()) }
+            album?.let { put("album", it.trim()) }
+            coverArtUrl?.let { put("cover_art_url", it.trim()) }
+        }.toString()
+        val response = authenticatedPatch("/api/v1/tracks/${encodePathSegment(trackId)}", body)
+        decode<ServerTrack>(response.body)
+    }
+
+    /**
+     * `GET /api/v1/lyrics/search` — multi-source lyric candidates from the
+     * server (long-timeout client because upstream previews can be slow).
+     */
+    suspend fun searchLyrics(
+        title: String,
+        artist: String = "",
+        album: String = "",
+        durationMs: Long = 0L,
+        includeText: Boolean = false,
+    ): Result<ServerLyricsSearchResponse> = sourceResult {
+        val query = mutableListOf<Pair<String, String>>()
+        query.add("title" to title.trim())
+        artist.takeIf { it.isNotBlank() }?.let { query.add("artist" to it.trim()) }
+        album.takeIf { it.isNotBlank() }?.let { query.add("album" to it.trim()) }
+        if (durationMs > 0L) query.add("duration_ms" to durationMs.toString())
+        if (includeText) query.add("include_text" to "true")
+        val response = authenticatedGet("/api/v1/lyrics/search", query, client = longHttp)
+        decode<ServerLyricsSearchResponse>(response.body)
     }
 
     // ---- Media URLs / stream specs ---------------------------------------
@@ -552,6 +629,7 @@ class TingyuServerClient(
     private suspend fun authenticatedGet(
         path: String,
         query: List<Pair<String, String>> = emptyList(),
+        client: OkHttpClient = http,
     ): HttpResponse {
         val response = execute(
             Request.Builder()
@@ -560,6 +638,7 @@ class TingyuServerClient(
                 .header("Accept", "application/json")
                 .get()
                 .build(),
+            client,
         )
         if (response.code !in 200..299) throw apiFailure(response.code, response.body)
         return response
@@ -684,6 +763,8 @@ class TingyuServerClient(
         val message = serverMessage.ifBlank { defaultHttpMessage(code) }
         val kind = when (error?.code) {
             "unauthorized" -> SourceErrorKind.AUTH
+            "read_only", "forbidden" -> SourceErrorKind.READ_ONLY
+            "source_auth_failed" -> SourceErrorKind.UPSTREAM_AUTH
             "not_found",
             "track_not_found",
             "playlist_not_found",
@@ -695,10 +776,11 @@ class TingyuServerClient(
             "playlist_track_not_found",
             -> SourceErrorKind.NOT_FOUND
             "source_rate_limited" -> SourceErrorKind.RATE_LIMITED
-            "source_auth_failed" -> SourceErrorKind.AUTH
             else -> when (code) {
-                401, 403 -> SourceErrorKind.AUTH
+                401 -> SourceErrorKind.AUTH
+                403 -> SourceErrorKind.READ_ONLY
                 404 -> SourceErrorKind.NOT_FOUND
+                422 -> SourceErrorKind.UPSTREAM_AUTH
                 429 -> SourceErrorKind.RATE_LIMITED
                 else -> SourceErrorKind.OTHER
             }
@@ -707,9 +789,11 @@ class TingyuServerClient(
     }
 
     private fun defaultHttpMessage(code: Int): String = when (code) {
-        401, 403 -> SourceErrorMessages.TINGYU_SERVER_UNAUTHORIZED
+        401 -> SourceErrorMessages.TINGYU_SERVER_UNAUTHORIZED
+        403 -> SourceErrorMessages.TINGYU_SERVER_READ_ONLY
         404 -> "服务端找不到请求的资源（HTTP 404）"
         409 -> "服务端正在处理同类任务（HTTP 409）"
+        422 -> SourceErrorMessages.TINGYU_SERVER_UPSTREAM_AUTH
         429 -> "服务端请求过于频繁（HTTP 429），请稍候再试"
         else -> "听屿服务端返回错误（HTTP $code）"
     }

@@ -15,6 +15,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.halunhaku.tingyu.R
+import com.halunhaku.tingyu.TingyuApplication
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
@@ -127,7 +128,10 @@ class TingyuPlaybackService : MediaSessionService() {
                 setSmallIcon(R.drawable.ic_launcher_monochrome)
             },
         )
-        val components = PlaybackPlayerHolder.ensure(applicationContext)
+        // Prefer the app container's shared OkHttp client so starting the
+        // service before the controller never creates an isolated client.
+        val sharedClient = (application as? TingyuApplication)?.container?.httpClient
+        val components = PlaybackPlayerHolder.ensure(applicationContext, sharedClient)
         val builder = MediaSession.Builder(this, components.player)
         contentPendingIntent()?.let { builder.setSessionActivity(it) }
         builder.setCallback(object : MediaSession.Callback {

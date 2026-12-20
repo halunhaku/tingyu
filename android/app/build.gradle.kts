@@ -1,5 +1,10 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+fun envOrProperty(name: String, default: String): String =
+    (findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: default
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -18,12 +23,24 @@ android {
         applicationId = "com.halunhaku.tingyu"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.1.3-alpha"
+        versionCode = envOrProperty("TINGYU_VERSION_CODE", "3").toInt()
+        versionName = envOrProperty("TINGYU_VERSION_NAME", "0.1.4-alpha")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val releaseKeystorePath = System.getenv("TINGYU_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("TINGYU_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("TINGYU_KEY_ALIAS")
+                keyPassword = System.getenv("TINGYU_KEY_PASSWORD")
+            }
         }
     }
 
@@ -37,6 +54,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // Optional release signing from CI/env; local builds stay unsigned
+            // when the keystore env vars are not provided.
+            if (releaseKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

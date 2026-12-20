@@ -28,4 +28,22 @@ interface RemoteSyncBridge {
     fun onPlaylistItemRemoved(playlistId: String, trackId: String, position: Int)
 
     fun onPlaylistMoved(playlistId: String, orderedTrackIds: List<String>)
+
+    /**
+     * Registers a newly created playlist. When [ownerServerSourceId] is
+     * non-null the playlist belongs to that `tingyu_server` source and should
+     * be mirrored (its remote row was already created through
+     * [createServerPlaylist] so the local ID is the server ID).
+     */
+    fun onPlaylistCreated(playlistId: String, ownerServerSourceId: String? = null)
+
+    /**
+     * Creates a server-side playlist ahead of local insertion so the local
+     * mirror can reuse the server's stable `pl-...` ID. Returns `null` when
+     * the bridge does not support owned playlists.
+     */
+    suspend fun createServerPlaylist(
+        ownerServerSourceId: String,
+        name: String,
+    ): Result<String>? = null
 }
